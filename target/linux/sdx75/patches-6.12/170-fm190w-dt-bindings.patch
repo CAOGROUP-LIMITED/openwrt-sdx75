@@ -1,0 +1,139 @@
+Subject: [PATCH] dt-bindings: describe FM190W-GL and SDX75 peripherals
+
+Backport PMG1110, SDX75 NAND and BAM coherency descriptions. Keep the
+board-specific project ID exact and require the unverified PMX75 PHY
+to remain disabled. Do not relax the root memory schema.
+
+--- a/Documentation/devicetree/bindings/mfd/qcom,spmi-pmic.yaml
++++ b/Documentation/devicetree/bindings/mfd/qcom,spmi-pmic.yaml
+@@ -77,6 +77,7 @@
+           - qcom,pmc8180c
+           - qcom,pmc8380
+           - qcom,pmd9635
++          - qcom,pmg1110
+           - qcom,pmi632
+           - qcom,pmi8950
+           - qcom,pmi8962
+--- a/Documentation/devicetree/bindings/phy/qcom,snps-eusb2-repeater.yaml
++++ b/Documentation/devicetree/bindings/phy/qcom,snps-eusb2-repeater.yaml
+@@ -22,6 +22,7 @@
+           - const: qcom,pm8550b-eusb2-repeater
+       - enum:
+           - qcom,pm8550b-eusb2-repeater
++          - qcom,pmx75-eusb2-repeater
+           - qcom,smb2360-eusb2-repeater
+ 
+   reg:
+@@ -55,6 +56,22 @@
+     maximum: 7
+     default: 5
+ 
++# No compatible driver is validated for the PMX75 variant yet.
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: qcom,pmx75-eusb2-repeater
++    then:
++      properties:
++        status:
++          const: disabled
++      required:
++        - status
++        - vdd18-supply
++        - vdd3-supply
++
+ required:
+   - compatible
+   - reg
+--- a/Documentation/devicetree/bindings/mtd/qcom,nandc.yaml
++++ b/Documentation/devicetree/bindings/mtd/qcom,nandc.yaml
+@@ -11,12 +11,16 @@
+ 
+ properties:
+   compatible:
+-    enum:
+-      - qcom,ipq806x-nand
+-      - qcom,ipq4019-nand
+-      - qcom,ipq6018-nand
+-      - qcom,ipq8074-nand
+-      - qcom,sdx55-nand
++    oneOf:
++      - items:
++          - const: qcom,sdx75-nand
++          - const: qcom,sdx55-nand
++      - enum:
++          - qcom,ipq806x-nand
++          - qcom,ipq4019-nand
++          - qcom,ipq6018-nand
++          - qcom,ipq8074-nand
++          - qcom,sdx55-nand
+ 
+   reg:
+     maxItems: 1
+--- a/Documentation/devicetree/bindings/dma/qcom,bam-dma.yaml
++++ b/Documentation/devicetree/bindings/dma/qcom,bam-dma.yaml
+@@ -57,6 +57,8 @@
+       Indicates that the bam is controlled by remote processor i.e. execution
+       environment.
+ 
++  dma-coherent: true
++
+   qcom,ee:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     minimum: 0
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -879,6 +879,7 @@
+ 
+       - items:
+           - enum:
++              - fibocom,fm190w-gl
+               - qcom,sdx75-idp
+           - const: qcom,sdx75
+ 
+@@ -1092,6 +1093,11 @@
+       correct device tree to the kernel.
+       The property is deprecated.
+ 
++  oem,project-name:
++    $ref: /schemas/types.yaml#/definitions/string
++    description: Factory project identifier retained for FM190W-GL bootloader handoff.
++    const: PRJ_FM190W_GL_01_00
++
+   qcom,board-id:
+     $ref: /schemas/types.yaml#/definitions/uint32-matrix
+     minItems: 1
+@@ -1132,6 +1138,15 @@
+       The property is deprecated.
+ 
+ allOf:
++  - if:
++      required:
++        - oem,project-name
++    then:
++      properties:
++        compatible:
++          contains:
++            const: fibocom,fm190w-gl
++
+   # Explicit allow-list for older SoCs. The legacy properties are not allowed
+   # on newer SoCs.
+   - if:
+--- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
++++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+@@ -11,7 +11,12 @@
+ 
+ select: true
+ 
+-properties: {}
++properties:
++  # Only the exact downstream factory property, not a generic OEM prefix.
++  oem,project-name:
++    description: Legacy factory project ID for the Fibocom FM190W-GL.
++    $ref: /schemas/types.yaml#/definitions/string
++    const: PRJ_FM190W_GL_01_00
+ 
+ patternProperties:
+   # Prefixes which are not vendors, but followed the pattern

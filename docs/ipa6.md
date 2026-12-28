@@ -4,6 +4,6 @@ The candidate implementation extends `drivers/net/ipa` rather than importing a d
 
 Three independent gates remain: the RAM kernel configuration excludes `QCOM_IPA`, the board marks IPA and MPSS disabled, and `ipa_main.c` returns `-EOPNOTSUPP` for v6. A RAM build alone would not compile-test this driver.
 
-For a future object-only test, use a separate source tree with `CONFIG_QCOM_IPA=y` in `env/kernel-config`. Check the resolved kernel configuration before inspecting `drivers/net/ipa/built-in.a`. Do not change the device tree or probe guard for this test.
+The independent build produced 47 AArch64 objects. This does not demonstrate runtime operation. To repeat the object-only test, use a separate source tree with `CONFIG_QCOM_IPA=y` in `env/kernel-config`. Check the resolved kernel configuration before inspecting `drivers/net/ipa/built-in.a`. Do not change the device tree or probe guard for this test.
 
 Before any runtime work, validate the AP DMA window, fixed mappings and microcontroller context separately. QMI success does not confirm microcontroller readiness. Exercise service replacement, restart, interrupt teardown and malformed MAP frames before evaluating data traffic.

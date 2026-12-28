@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.1-dev (unreleased)
+
+Built the first ARM64 gzip initramfs (99 packages) and separate DTB. No hardware boot or binary release.
+
+Use signed release userspace APK feeds without the nonexistent SDX75 feed.
+
+## 0.2.0-dev (unreleased)
+
+Include kmod-wireguard and wireguard-tools. No keys, peers or tunnel interfaces are provisioned.
+
+## 0.1.4-dev (unreleased)
+
+Describe PMG1110 and SDX75 peripherals; remove the unverified PM8550B fallback. Retain the factory /memory fixup path.
+
+## 0.1.3-dev (unreleased)
+
+Enable the QMP parent for the SDX75 PCIe and USB PHY drivers. Keep unrelated QMP variants disabled.
+
+## 0.1.2-dev (unreleased)
+
+Include the OpenWrt dependency patch for SDX75 DWC3 Qualcomm and QRTR SMD modules. Apply it before copying the target.
+
+## 0.1.1-dev (unreleased)
+
+Select standard kmod-r8125 for the board NIC. Drop explicit r8169 firmware and Realtek PHY package requests. No hardware validation yet.
+
 ## 0.1.0-dev
 
 Initial source preview: SDX75 target, FM190W-GL MBB board files, RAM seed and seven kernel patches. Static checks only. No firmware artifacts.

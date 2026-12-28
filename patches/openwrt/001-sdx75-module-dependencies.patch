@@ -1,0 +1,31 @@
+--- a/package/kernel/linux/modules/usb.mk
++++ b/package/kernel/linux/modules/usb.mk
+@@ -577,9 +577,10 @@
+ $(eval $(call KernelPackage,usb-dwc3-octeon))
+ 
+ 
++# SDX75 uses the same Qualcomm glue with peripheral-only board policy.
+ define KernelPackage/usb-dwc3-qcom
+   TITLE:=DWC3 Qualcomm USB driver
+-  DEPENDS:=@(TARGET_ipq40xx||TARGET_ipq806x||TARGET_qualcommax||TARGET_qualcommbe) +kmod-usb-dwc3
++  DEPENDS:=@(TARGET_ipq40xx||TARGET_ipq806x||TARGET_qualcommax||TARGET_qualcommbe||TARGET_sdx75) +kmod-usb-dwc3
+   KCONFIG:= CONFIG_USB_DWC3_QCOM
+   FILES:= $(LINUX_DIR)/drivers/usb/dwc3/dwc3-qcom.ko
+   AUTOLOAD:=$(call AutoLoad,53,dwc3-qcom,1)
+@@ -1983,4 +1984,3 @@
+ endef
+ 
+ $(eval $(call KernelPackage,chaoskey))
+-
+--- a/package/kernel/linux/modules/netsupport.mk
++++ b/package/kernel/linux/modules/netsupport.mk
+@@ -1608,7 +1608,8 @@
+ define KernelPackage/qrtr-smd
+   SUBMENU:=$(NETWORK_SUPPORT_MENU)
+   TITLE:=SMD IPC Router channels
+-  DEPENDS:=+kmod-qrtr @TARGET_qualcommax
++  # SDX75 exposes the IPCRTR service over GLINK RPMsg.
++  DEPENDS:=+kmod-qrtr @(TARGET_qualcommax||TARGET_sdx75)
+   KCONFIG:=CONFIG_QRTR_SMD
+   FILES:= $(LINUX_DIR)/net/qrtr/qrtr-smd.ko
+   AUTOLOAD:=$(call AutoProbe,qrtr-smd)

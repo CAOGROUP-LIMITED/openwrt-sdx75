@@ -3,7 +3,7 @@
 These are proposed milestones, not supported features or release dates.
 
 - [x] 0.1.0-dev: publish the source overlay for review.
-- [ ] 0.2: resolve dependencies, build the kernel and DTB, and compile-check IPA separately.
+- [x] 0.2: resolve dependencies, build the kernel and DTB, and compile-check IPA separately.
 - [ ] 0.3: verify RAM-only startup and console output.
 - [ ] 0.4: validate PCIe, USB and Ethernet independently.
 - [ ] 0.5: test modem control and the data path.

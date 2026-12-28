@@ -66,7 +66,8 @@
 
 &spmi_bus {
 	pmic@a {
-		compatible = "qcom,spmi-pmic";
+		/* Factory USID 10; retain the generic SPMI driver fallback. */
+		compatible = "qcom,pmg1110", "qcom,spmi-pmic";
 		reg = <10 SPMI_USID>;
 		#address-cells = <1>;
 		#size-cells = <0>;

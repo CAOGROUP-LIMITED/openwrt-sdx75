@@ -2,8 +2,8 @@
 /* FM190W-GL MBB: keep I/O off until RAM and serial are verified. */
 &pmx75 {
 	fm_eusb: phy@fd00 {
-		/* Candidate fallback only. Validate the PMX75 tuning first. */
-		compatible = "qcom,pmx75-eusb2-repeater", "qcom,pm8550b-eusb2-repeater";
+		/* Do not bind a PM8550B driver before PMX75 validation. */
+		compatible = "qcom,pmx75-eusb2-repeater";
 		reg = <0xfd00>;
 		#phy-cells = <0>;
 		vdd18-supply = <&pmx75_l5>;

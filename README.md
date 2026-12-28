@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Source setup](docs/building.md) · [Roadmap](ROADMAP.md)
 
-**v0.1.0-dev — experimental source only. Not compiled, booted or tested on hardware. Do not flash.**
+**v0.2.1-dev — experimental source only. ARM64 initramfs and standalone DTB built. No boot or hardware tests yet. Do not flash.**
 
 This independent CAO GROUP LIMITED project targets the application processor of the **Fibocom FM190W-GL MBB**. It adds an `sdx75/generic` target to OpenWrt 25.12.7 (Linux 6.12.122), rather than shipping a fork of the build system or replacing the modem firmware.
 
@@ -10,7 +10,7 @@ This independent CAO GROUP LIMITED project targets the application processor of 
 | --- | --- | --- |
 | [Board](docs/hardware.md) | ARM64 profile, serial console, separate device tree and a gzip initramfs seed | Bootloader handoff, RAM map and serial output |
 | Storage and I/O | QPIC geometry checks, PCIe/QMP and USB descriptions | NAND protection, link training and Ethernet |
-| [IPA/GSI 6.0](docs/ipa6.md) | Experimental Linux driver patches with a probe guard | Compilation, DMA isolation, interrupts and packet flow |
+| [IPA/GSI 6.0](docs/ipa6.md) | Experimental Linux driver patches with a probe guard | Runtime probing, DMA isolation, interrupts and packet flow |
 
 The RAM profile leaves the modem and IPA disabled. There is **no factory image, sysupgrade image or modem firmware**. Applying the patches is not evidence of working 5G connectivity.
 
