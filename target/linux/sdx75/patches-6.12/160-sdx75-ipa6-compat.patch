@@ -1,0 +1,285 @@
+diff --git a/drivers/net/ipa/ipa_interrupt.c b/drivers/net/ipa/ipa_interrupt.c
+--- a/drivers/net/ipa/ipa_interrupt.c
++++ b/drivers/net/ipa/ipa_interrupt.c
+@@ -300,6 +300,12 @@
+ 	return ret;
+ }
+ 
++/* Drain the threaded handler before releasing the uC PM reference. */
++void ipa_interrupt_sync(struct ipa *ipa)
++{
++	synchronize_irq(ipa->interrupt->irq);
++}
++
+ /* Inverse of ipa_interrupt_config() */
+ void ipa_interrupt_deconfig(struct ipa *ipa)
+ {
+diff --git a/drivers/net/ipa/ipa_interrupt.h b/drivers/net/ipa/ipa_interrupt.h
+--- a/drivers/net/ipa/ipa_interrupt.h
++++ b/drivers/net/ipa/ipa_interrupt.h
+@@ -60,6 +60,7 @@
+  * @ipa_irq:	IPA interrupt ID
+  */
+ void ipa_interrupt_disable(struct ipa *ipa, enum ipa_irq_id ipa_irq);
++void ipa_interrupt_sync(struct ipa *ipa);
+ 
+ /**
+  * ipa_interrupt_irq_enable() - Enable IPA interrupts
+diff --git a/drivers/net/ipa/ipa_main.c b/drivers/net/ipa/ipa_main.c
+--- a/drivers/net/ipa/ipa_main.c
++++ b/drivers/net/ipa/ipa_main.c
+@@ -153,6 +153,7 @@
+ 		goto err_default_route_clear;
+ 
+ 	ipa->setup_complete = true;
++	ipa_qmi_online(ipa);
+ 
+ 	dev_info(dev, "IPA driver setup completed successfully\n");
+ 
+@@ -907,7 +908,7 @@
+ 
+ 	ret = ipa_config(ipa, data);
+ 	if (ret)
+-		goto err_power_put;
++		goto err_active_put;
+ 
+ 	dev_info(dev, "IPA driver initialized");
+ 
+@@ -936,6 +937,12 @@
+ 
+ err_deconfig:
+ 	ipa_deconfig(ipa);
++err_active_put:
++	/* Unlike a failed get_sync(), a failed config owns active power. */
++	if (ipa->version == IPA_VERSION_6_0) {
++		pm_runtime_put_sync_suspend(dev);
++		goto err_smp2p_exit;
++	}
+ err_power_put:
+ 	pm_runtime_put_noidle(dev);
+ err_smp2p_exit:
+diff --git a/drivers/net/ipa/ipa_uc.c b/drivers/net/ipa/ipa_uc.c
+--- a/drivers/net/ipa/ipa_uc.c
++++ b/drivers/net/ipa/ipa_uc.c
+@@ -225,11 +225,14 @@
+ 
+ 	ipa_interrupt_disable(ipa, IPA_IRQ_UC_1);
+ 	ipa_interrupt_disable(ipa, IPA_IRQ_UC_0);
++	if (ipa->version == IPA_VERSION_6_0)
++		ipa_interrupt_sync(ipa);
+ 	if (ipa->uc_loaded)
+ 		ipa_power_retention(ipa, false);
+ 
+ 	if (!ipa->uc_powered)
+ 		return;
++	ipa->uc_powered = false;
+ 
+ 	pm_runtime_mark_last_busy(dev);
+ 	(void)pm_runtime_put_autosuspend(dev);
+diff --git a/drivers/net/ipa/ipa_qmi.c b/drivers/net/ipa/ipa_qmi.c
+--- a/drivers/net/ipa/ipa_qmi.c
++++ b/drivers/net/ipa/ipa_qmi.c
+@@ -559,7 +559,12 @@
+ 		mutex_unlock(&ipa_qmi->lock);
+ 		return -ESHUTDOWN;
+ 	}
+-	ipa_qmi->epoch++;
++	if (ipa_qmi->modem_sq.sq_family &&
++	    (ipa_qmi->modem_sq.sq_node != svc->node ||
++	     ipa_qmi->modem_sq.sq_port != svc->port))
++		ipa_qmi_reset_locked(ipa_qmi);
++	else
++		ipa_qmi->epoch++;
+ 	ipa_qmi->modem_ready = false;
+ 	ipa_qmi->modem_sq.sq_family = AF_QIPCRTR;
+ 	ipa_qmi->modem_sq.sq_node = svc->node;
+@@ -571,7 +576,20 @@
+ 	return 0;
+ }
+ 
++/* A service can disappear without a node-wide BYE. Ignore stale ports. */
++static void ipa_client_del_server(struct qmi_handle *qmi, struct qmi_service *svc)
++{
++	struct ipa_qmi *iq = container_of(qmi, struct ipa_qmi, client_handle);
++
++	mutex_lock(&iq->lock);
++	if (iq->modem_sq.sq_family && iq->modem_sq.sq_node == svc->node &&
++	    iq->modem_sq.sq_port == svc->port)
++		ipa_qmi_reset_locked(iq);
++	mutex_unlock(&iq->lock);
++}
++
+ static const struct qmi_ops ipa_client_ops = {
++	.del_server	= ipa_client_del_server,
+ 	.new_server	= ipa_client_new_server,
+ };
+ 
+@@ -623,10 +641,6 @@
+ 	if (ret)
+ 		goto err_client_handle_release;
+ 
+-	mutex_lock(&ipa_qmi->lock);
+-	ipa_qmi->online = true;
+-	schedule_work(&ipa_qmi->ready_work);
+-	mutex_unlock(&ipa_qmi->lock);
+ 	return 0;
+ 
+ err_client_handle_release:
+@@ -642,6 +656,17 @@
+ 	return ret;
+ }
+ 
++/* Publish only after the endpoint setup flag is visible. */
++void ipa_qmi_online(struct ipa *ipa)
++{
++	mutex_lock(&ipa->qmi.lock);
++	if (!ipa->qmi.stopping) {
++		ipa->qmi.online = true;
++		schedule_work(&ipa->qmi.ready_work);
++	}
++	mutex_unlock(&ipa->qmi.lock);
++}
++
+ void ipa_qmi_quiesce(struct ipa *ipa)
+ {
+ 	mutex_lock(&ipa->qmi.lock);
+diff --git a/drivers/net/ipa/ipa_qmi.h b/drivers/net/ipa/ipa_qmi.h
+--- a/drivers/net/ipa/ipa_qmi.h
++++ b/drivers/net/ipa/ipa_qmi.h
+@@ -62,6 +62,7 @@
+  * modem's QMI server is started again.
+  */
+ int ipa_qmi_setup(struct ipa *ipa);
++void ipa_qmi_online(struct ipa *ipa);
+ void ipa_qmi_quiesce(struct ipa *ipa);
+ void ipa_qmi_reset_modem(struct ipa *ipa);
+ 
+diff --git a/Documentation/devicetree/bindings/net/qcom,ipa.yaml b/Documentation/devicetree/bindings/net/qcom,ipa.yaml
+--- a/Documentation/devicetree/bindings/net/qcom,ipa.yaml
++++ b/Documentation/devicetree/bindings/net/qcom,ipa.yaml
+@@ -51,6 +51,7 @@
+           - qcom,sdm845-ipa
+           - qcom,sdx55-ipa
+           - qcom,sdx65-ipa
++          - qcom,sdx75-ipa
+           - qcom,sm6350-ipa
+           - qcom,sm8350-ipa
+           - qcom,sm8550-ipa
+@@ -82,6 +83,7 @@
+     const: core
+ 
+   interrupts:
++    minItems: 3
+     items:
+       - description: IPA interrupt (hardware IRQ)
+       - description: GSI interrupt (hardware IRQ)
+@@ -89,6 +91,7 @@
+       - description: Modem setup ready interrupt (smp2p interrupt)
+ 
+   interrupt-names:
++    minItems: 3
+     items:
+       - const: ipa
+       - const: gsi
+@@ -96,14 +99,11 @@
+       - const: ipa-setup-ready
+ 
+   interconnects:
+-    oneOf:
+-      - items:
+-          - description: Path leading to system memory
+-          - description: Path between the AP and IPA config space
+-      - items:
+-          - description: Path leading to system memory
+-          - description: Path leading to internal memory
+-          - description: Path between the AP and IPA config space
++    minItems: 2
++    maxItems: 3
++    description: |
++      Memory and configuration paths, optionally including internal memory.
++      SDX75 uses separate IPA to LLCC and LLCC to DDR memory paths.
+ 
+   interconnect-names:
+     oneOf:
+@@ -115,6 +115,13 @@
+           - const: imem
+           - const: config
+ 
++      - items:
++          - const: ipa_to_llcc
++          - const: llcc_to_ebi1
++          - const: appss_to_ipa
++
++  dma-coherent: true
++
+   qcom,qmp:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description: phandle to the AOSS side-channel message RAM
+@@ -124,7 +131,9 @@
+     description: State bits used in by the AP to signal the modem.
+     items:
+       - description: Whether the "ipa-clock-enabled" state bit is valid
++        maxItems: 2
+       - description: Whether the IPA clock is enabled (if valid)
++        maxItems: 2
+ 
+   qcom,smem-state-names:
+     description: The names of the state bits used for SMP2P output
+@@ -154,7 +163,8 @@
+   memory-region:
+     maxItems: 1
+     description:
+-      If present, a phandle for a reserved memory area that holds
++      On SDX75 this references the AP low IOVA exclusion, not firmware.
++      Otherwise, if present, a phandle for a reserved memory area that holds
+       the firmware passed to Trust Zone for authentication.  Required
+       when the AP (not the modem) performs early initialization.
+ 
+@@ -176,6 +186,47 @@
+   - qcom,smem-states
+ 
+ allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: qcom,sdx75-ipa
++    then:
++      properties:
++        interrupts:
++          maxItems: 3
++        interrupt-names:
++          maxItems: 3
++        iommus:
++          maxItems: 1
++        interconnects:
++          minItems: 3
++        interconnect-names:
++          contains:
++            const: ipa_to_llcc
++        qcom,gsi-loader:
++          const: skip
++        firmware-name: false
++      required:
++        - qcom,gsi-loader
++        - memory-region
++        - interrupt-names
++        - interconnect-names
++        - reg-names
++        - clock-names
++        - qcom,smem-state-names
++    else:
++      properties:
++        interrupts:
++          minItems: 4
++        interrupt-names:
++          minItems: 4
++        interconnect-names:
++          not:
++            contains:
++              const: ipa_to_llcc
++        dma-coherent: false
++
+   # If qcom,gsi-loader is present, modem-init must not be present
+   - if:
+       required:

@@ -1,0 +1,21 @@
+CONFIG_TARGET_sdx75=y
+CONFIG_TARGET_sdx75_generic=y
+CONFIG_TARGET_sdx75_generic_DEVICE_fibocom_fm190w-gl=y
+CONFIG_TARGET_ROOTFS_INITRAMFS=y
+CONFIG_TARGET_INITRAMFS_COMPRESSION_GZIP=y
+# CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE is not set
+# CONFIG_TARGET_ROOTFS_SQUASHFS is not set
+# CONFIG_TARGET_ROOTFS_EXT4FS is not set
+CONFIG_USE_APK=y
+# Board I/O packages; keep the USB composition unconfigured.
+CONFIG_PACKAGE_kmod-r8169=y
+CONFIG_PACKAGE_kmod-phy-realtek=y
+CONFIG_PACKAGE_r8169-firmware=y
+CONFIG_PACKAGE_kmod-usb-dwc3-qcom=y
+CONFIG_PACKAGE_kmod-usb-dwc3=y
+CONFIG_PACKAGE_kmod-usb-gadget=y
+CONFIG_PACKAGE_kmod-usb-core=y
+# IPCRTR over GLINK and MAP framing; no automatic modem start or data call.
+CONFIG_PACKAGE_kmod-qrtr=y
+CONFIG_PACKAGE_kmod-qrtr-smd=y
+CONFIG_PACKAGE_kmod-rmnet=y

@@ -1,0 +1,26 @@
+Subject: [PATCH] mtd: qcom: gate FM190W bring-up on geometry and expose read-only MTD
+
+--- a/drivers/mtd/nand/raw/qcom_nandc.c
++++ b/drivers/mtd/nand/raw/qcom_nandc.c
+@@ -2185,6 +2185,21 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* FM190W bring-up: reject unexpected geometry before registration.
++	 * Preserve NAND type but deny MTD writes, including the master if
++	 * SMEM is missing. This is not a hardware write protect signal.
++	 */
++	if (of_machine_is_compatible("fibocom,fm190w-gl")) {
++		if (mtd->writesize != 4096 || mtd->erasesize != 262144 ||
++		    mtd->size != (1ULL << 30) || chip->ecc.size != 512 ||
++		    (chip->ecc.strength != 4 && chip->ecc.strength != 8)) {
++			dev_err(dev, "unexpected FM190W NAND geometry or ECC\n");
++			ret = -EINVAL;
++			goto err;
++		}
++		mtd->flags &= ~MTD_WRITEABLE;
++	}
++
+ 	ret = mtd_device_parse_register(mtd, probes, NULL, NULL, 0);
+ 	if (ret)
+ 		goto err;

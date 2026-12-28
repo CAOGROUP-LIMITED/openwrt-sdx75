@@ -1,0 +1,746 @@
+diff --git a/drivers/net/ipa/ipa_main.c b/drivers/net/ipa/ipa_main.c
+--- a/drivers/net/ipa/ipa_main.c
++++ b/drivers/net/ipa/ipa_main.c
+@@ -857,6 +857,7 @@
+ 	ipa->power = power;
+ 	ipa->version = data->version;
+ 	ipa->modem_route_count = data->modem_route_count;
++	mutex_init(&ipa->qmi.lock);
+ 	init_completion(&ipa->completion);
+ 
+ 	ret = ipa_reg_init(ipa, pdev);
+@@ -984,6 +985,7 @@
+ 		goto out_power_put;
+ 
+ 	if (ipa->setup_complete) {
++		ipa_qmi_quiesce(ipa);
+ 		ret = ipa_modem_stop(ipa);
+ 		/* If starting or stopping is in progress, try once more */
+ 		if (ret == -EBUSY) {
+diff --git a/drivers/net/ipa/gsi.c b/drivers/net/ipa/gsi.c
+--- a/drivers/net/ipa/gsi.c
++++ b/drivers/net/ipa/gsi.c
+@@ -14,6 +14,7 @@
+ #include <linux/types.h>
+ 
+ #include "gsi.h"
++#include "ipa_mem.h"
+ #include "gsi_private.h"
+ #include "gsi_reg.h"
+ #include "gsi_trans.h"
+@@ -1558,6 +1559,11 @@
+ 	ring->virt = dma_alloc_coherent(dev, size, &addr, GFP_KERNEL);
+ 	if (!ring->virt)
+ 		return -ENOMEM;
++	if (!ipa_dma_range_valid(dev, addr, size)) {
++		dma_free_coherent(dev, size, ring->virt, addr);
++		ring->virt = NULL;
++		return -ERANGE;
++	}
+ 
+ 	ring->addr = addr;
+ 	ring->count = count;
+diff --git a/drivers/net/ipa/ipa_endpoint.c b/drivers/net/ipa/ipa_endpoint.c
+--- a/drivers/net/ipa/ipa_endpoint.c
++++ b/drivers/net/ipa/ipa_endpoint.c
+@@ -1273,7 +1273,7 @@
+ err_trans_free:
+ 	gsi_trans_free(trans);
+ 
+-	return -ENOMEM;
++	return ret == -ERANGE ? -E2BIG : -ENOMEM;
+ }
+ 
+ static void ipa_endpoint_status(struct ipa_endpoint *endpoint)
+@@ -1437,6 +1437,11 @@
+ 	if (!endpoint->netdev)
+ 		return false;
+ 
++	if (endpoint->ipa->version == IPA_VERSION_6_0 &&
++	    (!len || len > SKB_WITH_OVERHEAD(buffer_size - NET_SKB_PAD))) {
++		ipa_modem_skb_rx(endpoint->netdev, NULL);
++		return false;
++	}
+ 	WARN_ON(len > SKB_WITH_OVERHEAD(buffer_size - NET_SKB_PAD));
+ 
+ 	skb = build_skb(page_address(page), buffer_size);
+@@ -1579,6 +1584,8 @@
+ 		if (endpoint->config.checksum)
+ 			len += sizeof(struct rmnet_map_dl_csum_trailer);
+ 
++		if (ipa->version == IPA_VERSION_6_0 && len > resid)
++			break;
+ 		if (!ipa_endpoint_status_drop(endpoint, data)) {
+ 			void *data2;
+ 			u32 extra;
+@@ -1614,6 +1621,9 @@
+ 
+ 	/* Parse or build a socket buffer using the actual received length */
+ 	page = trans->data;
++	if (endpoint->ipa->version == IPA_VERSION_6_0 &&
++	    trans->len > endpoint->config.rx.buffer_size - NET_SKB_PAD)
++		goto done;
+ 	if (endpoint->config.status_enable)
+ 		ipa_endpoint_status_parse(endpoint, page, trans->len);
+ 	else if (ipa_endpoint_skb_build(endpoint, page, trans->len))
+@@ -1696,6 +1706,11 @@
+ 		goto out_kfree;
+ 	}
+ 
++	if (!ipa_dma_range_valid(dev, addr, len)) {
++		dma_unmap_single(dev, addr, len, DMA_FROM_DEVICE);
++		ret = -ERANGE;
++		goto out_kfree;
++	}
+ 	/* Force close aggregation before issuing the reset */
+ 	ipa_endpoint_force_close(endpoint);
+ 
+diff --git a/drivers/net/ipa/ipa_qmi.c b/drivers/net/ipa/ipa_qmi.c
+--- a/drivers/net/ipa/ipa_qmi.c
++++ b/drivers/net/ipa/ipa_qmi.c
+@@ -129,6 +129,9 @@
+ 	struct ipa *ipa;
+ 	int ret;
+ 
++	ipa = container_of(ipa_qmi, struct ipa, qmi);
++	if (!ipa_qmi->online || (ipa->version == IPA_VERSION_6_0 && !ipa->uc_loaded))
++		return;
+ 	/* We aren't ready until the modem and microcontroller are */
+ 	if (!ipa_qmi->modem_ready || !ipa_qmi->uc_ready)
+ 		return;
+@@ -145,28 +148,49 @@
+ 		ipa_qmi->initial_boot = false;
+ 	}
+ 
+-	/* We're ready.  Start up normal operation */
+-	ipa = container_of(ipa_qmi, struct ipa, qmi);
++	/* We are ready. Start normal operation. */
+ 	ret = ipa_modem_start(ipa);
+ 	if (ret)
+ 		dev_err(ipa->dev, "error %d starting modem\n", ret);
+ }
+ 
+-/* All QMI clients from the modem node are gone (modem shut down or crashed). */
++static void ipa_qmi_ready_work(struct work_struct *work)
++{
++	struct ipa_qmi *iq = container_of(work, struct ipa_qmi, ready_work);
++
++	mutex_lock(&iq->lock);
++	ipa_qmi_ready(iq);
++	mutex_unlock(&iq->lock);
++}
++
++/* Preserve the one-time uC and indication handshake across modem SSR. */
++static void ipa_qmi_reset_locked(struct ipa_qmi *iq)
++{
++	iq->epoch++;
++	memset(&iq->modem_sq, 0, sizeof(iq->modem_sq));
++	iq->modem_ready = false;
++	iq->indication_requested = false;
++	iq->indication_sent = false;
++}
++
++void ipa_qmi_reset_modem(struct ipa *ipa)
++{
++	mutex_lock(&ipa->qmi.lock);
++	ipa_qmi_reset_locked(&ipa->qmi);
++	mutex_unlock(&ipa->qmi.lock);
++}
++
++/* Ignore unrelated QRTR nodes. */
+ static void ipa_server_bye(struct qmi_handle *qmi, unsigned int node)
+ {
+ 	struct ipa_qmi *ipa_qmi;
+ 
+ 	ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
+ 
+-	/* The modem client and server go away at the same time */
+-	memset(&ipa_qmi->modem_sq, 0, sizeof(ipa_qmi->modem_sq));
+-
+-	/* initial_boot doesn't change when modem reboots */
+-	/* uc_ready doesn't change when modem reboots */
+-	ipa_qmi->modem_ready = false;
+-	ipa_qmi->indication_requested = false;
+-	ipa_qmi->indication_sent = false;
++	mutex_lock(&ipa_qmi->lock);
++	if (ipa_qmi->modem_sq.sq_family && ipa_qmi->modem_sq.sq_node == node)
++		ipa_qmi_reset_locked(ipa_qmi);
++	mutex_unlock(&ipa_qmi->lock);
+ }
+ 
+ static const struct qmi_ops ipa_server_ops = {
+@@ -197,8 +221,14 @@
+ 				IPA_QMI_INDICATION_REGISTER_RSP_SZ,
+ 				ipa_indication_register_rsp_ei, &rsp);
+ 	if (!ret) {
+-		ipa_qmi->indication_requested = true;
+-		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
++		mutex_lock(&ipa_qmi->lock);
++		if (!ipa_qmi->stopping && (!ipa_qmi->modem_sq.sq_family ||
++		    ipa_qmi->modem_sq.sq_node == sq->sq_node)) {
++			ipa_qmi->indication_requested = true;
++			if (ipa_qmi->online)
++				schedule_work(&ipa_qmi->ready_work);
++		}
++		mutex_unlock(&ipa_qmi->lock);
+ 	} else {
+ 		dev_err(ipa->dev,
+ 			"error %d sending register indication response\n", ret);
+@@ -226,8 +256,14 @@
+ 				IPA_QMI_DRIVER_INIT_COMPLETE_RSP_SZ,
+ 				ipa_driver_init_complete_rsp_ei, &rsp);
+ 	if (!ret) {
+-		ipa_qmi->uc_ready = true;
+-		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
++		mutex_lock(&ipa_qmi->lock);
++		if (!ipa_qmi->stopping && (!ipa_qmi->modem_sq.sq_family ||
++		    ipa_qmi->modem_sq.sq_node == sq->sq_node)) {
++			ipa_qmi->uc_ready = true;
++			if (ipa_qmi->online)
++				schedule_work(&ipa_qmi->ready_work);
++		}
++		mutex_unlock(&ipa_qmi->lock);
+ 	} else {
+ 		dev_err(ipa->dev,
+ 			"error %d sending init complete response\n", ret);
+@@ -253,24 +289,31 @@
+ 	{ },
+ };
+ 
+-/* Handle an INIT_DRIVER response message from the modem. */
++struct ipa_init_txn {
++	struct qmi_txn txn;
++	struct sockaddr_qrtr peer;
++	u16 filter_id;
++};
++
++/* Keep the result private until the worker validates the SSR epoch. */
+ static void ipa_client_init_driver(struct qmi_handle *qmi,
+ 				   struct sockaddr_qrtr *sq,
+ 				   struct qmi_txn *txn, const void *decoded)
+ {
++	struct ipa_init_txn *init = container_of(txn, struct ipa_init_txn, txn);
+ 	const struct ipa_init_modem_driver_rsp *rsp = decoded;
+ 	struct ipa_qmi *iq = container_of(qmi, struct ipa_qmi, client_handle);
+ 	struct ipa *ipa = container_of(iq, struct ipa, qmi);
+ 
+ 	txn->result = 0;
+ 	if (ipa->version == IPA_VERSION_6_0) {
+-		if (rsp->rsp.result != QMI_RESULT_SUCCESS_V01) {
++		if (sq->sq_node != init->peer.sq_node || sq->sq_port != init->peer.sq_port ||
++		    rsp->rsp.result != QMI_RESULT_SUCCESS_V01) {
+ 			txn->result = -EREMOTEIO;
+ 		} else {
+ 			/* Board initial ID is 0x300; missing reply TLV defaults to 512. */
+-			ipa->v6_filter_start = rsp->filter_start_id_valid ?
++			init->filter_id = rsp->filter_start_id_valid ?
+ 				rsp->filter_start_id : 512;
+-			ipa->v6_filter_valid = true;
+ 		}
+ 	}
+ 	complete(&txn->completion);
+@@ -297,12 +340,12 @@
+ 	const struct ipa_mem *mem;
+ 
+ 	req.skip_uc_load_valid = 1;
+-	req.skip_uc_load = ipa->uc_loaded ? 1 : 0;
++	req.skip_uc_load = READ_ONCE(ipa->uc_loaded) ? 1 : 0;
+ 	if (ipa->version == IPA_VERSION_6_0) {
+ 		mem = ipa_mem_find(ipa, IPA_MEM_STATS_FILTER_ROUTE);
+ 		if (!mem || mem->size < IPA_V6_FNR_BYTES || !ipa->smem_item_addr)
+ 			return -EINVAL;
+-		req.skip_uc_load_valid = ipa->uc_loaded;
++		req.skip_uc_load_valid = req.skip_uc_load;
+ 		req.filter_stats_valid = 1;
+ 		req.filter_stats.start = mem->offset;
+ 		req.filter_stats.size = IPA_V6_FNR_BYTES;
+@@ -439,9 +482,10 @@
+ {
+ 	unsigned long timeout = msecs_to_jiffies(QMI_INIT_DRIVER_TIMEOUT);
+ 	struct ipa_init_modem_driver_req req;
++	struct ipa_init_txn init = { };
++	u32 epoch;
+ 	struct ipa_qmi *ipa_qmi;
+ 	struct qmi_handle *qmi;
+-	struct qmi_txn txn;
+ 	struct device *dev;
+ 	struct ipa *ipa;
+ 	int ret;
+@@ -452,7 +496,15 @@
+ 	ipa = container_of(ipa_qmi, struct ipa, qmi);
+ 	dev = ipa->dev;
+ 
+-	ret = qmi_txn_init(qmi, &txn, NULL, NULL);
++	mutex_lock(&ipa_qmi->lock);
++	if (ipa_qmi->stopping || !ipa_qmi->modem_sq.sq_family) {
++		mutex_unlock(&ipa_qmi->lock);
++		return;
++	}
++	init.peer = ipa_qmi->modem_sq;
++	epoch = ipa_qmi->epoch;
++	mutex_unlock(&ipa_qmi->lock);
++	ret = qmi_txn_init(qmi, &init.txn, NULL, NULL);
+ 	if (ret < 0) {
+ 		dev_err(dev, "error %d preparing init driver request\n", ret);
+ 		return;
+@@ -460,25 +512,34 @@
+ 
+ 	/* Send the request, and if successful wait for its response */
+ 	if (init_modem_driver_req(ipa, &req)) {
+-		qmi_txn_cancel(&txn);
+-		return;
+-	}
+-	ret = qmi_send_request(qmi, &ipa_qmi->modem_sq, &txn,
++		qmi_txn_cancel(&init.txn);
++		return;
++	}
++	ret = qmi_send_request(qmi, &init.peer, &init.txn,
+ 			       IPA_QMI_INIT_DRIVER, IPA_QMI_INIT_DRIVER_REQ_SZ,
+ 			       ipa_init_modem_driver_req_ei, &req);
+ 	if (ret) {
+ 		dev_err(dev, "error %d sending init driver request\n", ret);
+-		qmi_txn_cancel(&txn);
++		qmi_txn_cancel(&init.txn);
+ 		return;
+ 	}
+ 	/* qmi_txn_wait removes the transaction, even on a modem error. */
+-	ret = qmi_txn_wait(&txn, timeout);
++	ret = qmi_txn_wait(&init.txn, timeout);
+ 	if (ret)
+ 		dev_err(dev, "error %d awaiting init driver response\n", ret);
+ 
+ 	if (!ret) {
+-		ipa_qmi->modem_ready = true;
+-		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
++		mutex_lock(&ipa_qmi->lock);
++		if (!ipa_qmi->stopping && epoch == ipa_qmi->epoch) {
++			if (ipa->version == IPA_VERSION_6_0) {
++				ipa->v6_filter_start = init.filter_id;
++				ipa->v6_filter_valid = true;
++			}
++			ipa_qmi->modem_ready = true;
++			if (ipa_qmi->online)
++				schedule_work(&ipa_qmi->ready_work);
++		}
++		mutex_unlock(&ipa_qmi->lock);
+ 	}
+ }
+ 
+@@ -493,11 +554,19 @@
+ 
+ 	ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
+ 
++	mutex_lock(&ipa_qmi->lock);
++	if (ipa_qmi->stopping) {
++		mutex_unlock(&ipa_qmi->lock);
++		return -ESHUTDOWN;
++	}
++	ipa_qmi->epoch++;
++	ipa_qmi->modem_ready = false;
+ 	ipa_qmi->modem_sq.sq_family = AF_QIPCRTR;
+ 	ipa_qmi->modem_sq.sq_node = svc->node;
+ 	ipa_qmi->modem_sq.sq_port = svc->port;
+ 
+ 	schedule_work(&ipa_qmi->init_driver_work);
++	mutex_unlock(&ipa_qmi->lock);
+ 
+ 	return 0;
+ }
+@@ -512,7 +581,13 @@
+ 	struct ipa_qmi *ipa_qmi = &ipa->qmi;
+ 	int ret;
+ 
++	mutex_lock(&ipa_qmi->lock);
++	INIT_WORK(&ipa_qmi->ready_work, ipa_qmi_ready_work);
++	ipa_qmi_reset_locked(ipa_qmi);
++	ipa_qmi->stopping = false;
++	ipa_qmi->uc_ready = false;
+ 	ipa_qmi->initial_boot = true;
++	mutex_unlock(&ipa_qmi->lock);
+ 
+ 	/* The server handle is used to handle the DRIVER_INIT_COMPLETE
+ 	 * request on the first modem boot.  It also receives the
+@@ -548,9 +623,14 @@
+ 	if (ret)
+ 		goto err_client_handle_release;
+ 
++	mutex_lock(&ipa_qmi->lock);
++	ipa_qmi->online = true;
++	schedule_work(&ipa_qmi->ready_work);
++	mutex_unlock(&ipa_qmi->lock);
+ 	return 0;
+ 
+ err_client_handle_release:
++	ipa_qmi_quiesce(ipa);
+ 	/* Releasing the handle also removes registered lookups */
+ 	qmi_handle_release(&ipa_qmi->client_handle);
+ 	memset(&ipa_qmi->client_handle, 0, sizeof(ipa_qmi->client_handle));
+@@ -562,10 +642,21 @@
+ 	return ret;
+ }
+ 
++void ipa_qmi_quiesce(struct ipa *ipa)
++{
++	mutex_lock(&ipa->qmi.lock);
++	ipa->qmi.stopping = true;
++	ipa->qmi.online = false;
++	ipa_qmi_reset_locked(&ipa->qmi);
++	mutex_unlock(&ipa->qmi.lock);
++	cancel_work_sync(&ipa->qmi.init_driver_work);
++	cancel_work_sync(&ipa->qmi.ready_work);
++}
++
+ /* Tear down IPA QMI handles */
+ void ipa_qmi_teardown(struct ipa *ipa)
+ {
+-	cancel_work_sync(&ipa->qmi.init_driver_work);
++	ipa_qmi_quiesce(ipa);
+ 
+ 	qmi_handle_release(&ipa->qmi.client_handle);
+ 	memset(&ipa->qmi.client_handle, 0, sizeof(ipa->qmi.client_handle));
+diff --git a/drivers/net/ipa/ipa_mem.h b/drivers/net/ipa/ipa_mem.h
+--- a/drivers/net/ipa/ipa_mem.h
++++ b/drivers/net/ipa/ipa_mem.h
+@@ -8,7 +8,10 @@
+ 
+ #include <linux/types.h>
+ 
++struct device;
+ struct platform_device;
++
++bool ipa_dma_range_valid(struct device *dev, dma_addr_t addr, size_t len);
+ 
+ struct ipa;
+ struct ipa_mem_data;
+diff --git a/drivers/net/ipa/ipa_mem.c b/drivers/net/ipa/ipa_mem.c
+--- a/drivers/net/ipa/ipa_mem.c
++++ b/drivers/net/ipa/ipa_mem.c
+@@ -377,6 +377,10 @@
+ 	virt = dma_alloc_coherent(dev, zero_len, &addr, GFP_KERNEL);
+ 	if (!virt)
+ 		return -ENOMEM;
++	if (!ipa_dma_range_valid(dev, addr, zero_len)) {
++		dma_free_coherent(dev, zero_len, virt, addr);
++		return -ERANGE;
++	}
+ 	ipa->zero_addr = addr;
+ 	ipa->zero_virt = virt;
+ 	ipa->zero_size = zero_len;
+@@ -650,6 +654,50 @@
+ 	ipa->smem_item_addr = 0;
+ }
+ 
++/* Dynamic AP IOVAs only. Fixed IMEM and SMEM use iommu_map() separately. */
++#define IPA_AP_IOVA_BASE 0x20000000ULL
++#define IPA_AP_IOVA_END  0x40000000ULL
++
++bool ipa_dma_range_valid(struct device *dev, dma_addr_t addr, size_t len)
++{
++	struct ipa *ipa = dev_get_drvdata(dev);
++
++	if (ipa->version != IPA_VERSION_6_0)
++		return true;
++	return len && addr >= IPA_AP_IOVA_BASE && addr < IPA_AP_IOVA_END &&
++	       len <= IPA_AP_IOVA_END - addr;
++}
++
++/* Validate the DMA domain before the first manual mapping. Do not touch
++ * the allocator's private iova_domain or attach the uC stream to the AP.
++ */
++static int ipa_ap_dma_init(struct device *dev)
++{
++	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
++	struct iommu_resv_region *region;
++	LIST_HEAD(regions);
++	bool low = false;
++
++	if (!domain || !iommu_is_dma_domain(domain))
++		return -ENODEV;
++	if (domain->geometry.force_aperture &&
++	    (domain->geometry.aperture_start > IPA_AP_IOVA_BASE ||
++	     domain->geometry.aperture_end < IPA_AP_IOVA_END - 1))
++		return -ERANGE;
++
++	/* Confirm the DT exclusion was reported, not ownership of the domain. */
++	iommu_get_resv_regions(dev, &regions);
++	list_for_each_entry(region, &regions, list) {
++		if (region->type == IOMMU_RESV_RESERVED && !region->start &&
++		    region->length == IPA_AP_IOVA_BASE)
++			low = true;
++	}
++	iommu_put_resv_regions(dev, &regions);
++	if (!low)
++		return -EINVAL;
++	return dma_set_mask_and_coherent(dev, DMA_BIT_MASK(30));
++}
++
+ /* Perform memory region-related initialization */
+ int ipa_mem_init(struct ipa *ipa, struct platform_device *pdev,
+ 		 const struct ipa_mem_data *mem_data)
+@@ -671,10 +719,10 @@
+ 	if (!ipa_table_mem_valid(ipa, true))
+ 		return -EINVAL;
+ 
+-	/* A 64-bit DMA mask does not imply that the AP context is attached. */
+-	if (ipa->version == IPA_VERSION_6_0 && !iommu_get_domain_for_dev(dev))
+-		return -ENODEV;
+-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
++	if (ipa->version == IPA_VERSION_6_0)
++		ret = ipa_ap_dma_init(dev);
++	else
++		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
+ 	if (ret) {
+ 		dev_err(dev, "error %d setting DMA mask\n", ret);
+ 		return ret;
+diff --git a/drivers/net/ipa/ipa_modem.c b/drivers/net/ipa/ipa_modem.c
+--- a/drivers/net/ipa/ipa_modem.c
++++ b/drivers/net/ipa/ipa_modem.c
+@@ -108,6 +108,42 @@
+ 	return 0;
+ }
+ 
++/* Validate framing only. RMNET still owns mux, commands and checksums.
++ * pkt_len includes padding, but excludes both the base and MAPv5 headers.
++ */
++static bool ipa_map_valid(const struct sk_buff *skb)
++{
++	unsigned int offset = 0;
++
++	while (offset < skb->len) {
++		struct rmnet_map_v5_csum_header ext;
++		struct rmnet_map_header hdr;
++		unsigned int length;
++
++		if (skb_copy_bits(skb, offset, &hdr, sizeof(hdr)))
++			return false;
++		offset += sizeof(hdr);
++		length = ntohs(hdr.pkt_len);
++		if (!length)
++			return false;
++		if (!(hdr.flags & MAP_CMD_FLAG)) {
++			if (length <= (hdr.flags & MAP_PAD_LEN_MASK))
++				return false;
++			if (hdr.flags & MAP_NEXT_HEADER_FLAG) {
++				if (skb_copy_bits(skb, offset, &ext, sizeof(ext)))
++					return false;
++				if (ext.header_info != (RMNET_MAP_HEADER_TYPE_CSUM_OFFLOAD << 1))
++					return false;
++				offset += sizeof(ext);
++			}
++		}
++		if (length > skb->len - offset)
++			return false;
++		offset += length;
++	}
++	return offset != 0;
++}
++
+ /** ipa_start_xmit() - Transmit an skb
+  * @skb:	Socket buffer to be transmitted
+  * @netdev:	Network device
+@@ -130,7 +166,7 @@
+ 	struct device *dev;
+ 	int ret;
+ 
+-	if (!skb_len)
++	if (!skb_len || (ipa->version == IPA_VERSION_6_0 && !ipa_map_valid(skb)))
+ 		goto err_drop_skb;
+ 
+ 	endpoint = ipa->name_map[IPA_ENDPOINT_AP_MODEM_TX];
+@@ -200,6 +236,13 @@
+ {
+ 	struct net_device_stats *stats = &netdev->stats;
+ 
++	struct ipa_priv *priv = netdev_priv(netdev);
++
++	if (skb && priv->ipa->version == IPA_VERSION_6_0 && !ipa_map_valid(skb)) {
++		dev_kfree_skb_any(skb);
++		stats->rx_dropped++;
++		return;
++	}
+ 	if (skb) {
+ 		skb->dev = netdev;
+ 		skb->protocol = htons(ETH_P_MAP);
+@@ -473,6 +516,8 @@
+ 	case QCOM_SSR_BEFORE_SHUTDOWN:
+ 		dev_info(dev, "received modem %s event\n",
+ 			 notify_data->crashed ? "crashed" : "stopping");
++		if (ipa->version == IPA_VERSION_6_0)
++			ipa_qmi_reset_modem(ipa);
+ 		if (ipa->setup_complete)
+ 			ipa_modem_crashed(ipa);
+ 		break;
+diff --git a/drivers/net/ipa/gsi_trans.c b/drivers/net/ipa/gsi_trans.c
+--- a/drivers/net/ipa/gsi_trans.c
++++ b/drivers/net/ipa/gsi_trans.c
+@@ -12,6 +12,7 @@
+ #include <linux/types.h>
+ 
+ #include "gsi.h"
++#include "ipa_mem.h"
+ #include "gsi_private.h"
+ #include "gsi_trans.h"
+ #include "ipa_cmd.h"
+@@ -161,6 +162,10 @@
+ 	virt = dma_alloc_coherent(dev, total_size, &addr, GFP_KERNEL);
+ 	if (!virt)
+ 		return -ENOMEM;
++	if (!ipa_dma_range_valid(dev, addr, total_size)) {
++		dma_free_coherent(dev, total_size, virt, addr);
++		return -ERANGE;
++	}
+ 
+ 	pool->base = virt;
+ 	pool->count = total_size / size;
+@@ -451,6 +456,10 @@
+ 	if (!ret)
+ 		return -ENOMEM;
+ 
++	if (!ipa_dma_range_valid(trans->gsi->dev, sg_dma_address(sg), sg_dma_len(sg))) {
++		dma_unmap_sg(trans->gsi->dev, sg, 1, trans->direction);
++		return -ERANGE;
++	}
+ 	trans->used_count++;	/* Transaction now owns the (DMA mapped) page */
+ 
+ 	return 0;
+@@ -478,10 +487,27 @@
+ 	if (!ret)
+ 		return -ENOMEM;
+ 
++	if (trans->gsi->version == IPA_VERSION_6_0) {
++		struct scatterlist *entry;
++		int i;
++
++		/* TRE emission uses used_count. Never submit a merged list
++		 * with a different number of DMA segments.
++		 */
++		if (ret != used_count)
++			goto unmap;
++		for_each_sg(sg, entry, ret, i)
++			if (!ipa_dma_range_valid(trans->gsi->dev, sg_dma_address(entry),
++						 sg_dma_len(entry)))
++				goto unmap;
++	}
+ 	/* Transaction now owns the (DMA mapped) skb */
+ 	trans->used_count += used_count;
+ 
+ 	return 0;
++unmap:
++	dma_unmap_sg(trans->gsi->dev, sg, used_count, trans->direction);
++	return -ERANGE;
+ }
+ 
+ /* Compute the length/opcode value to use for a TRE */
+diff --git a/drivers/net/ipa/ipa_table.c b/drivers/net/ipa/ipa_table.c
+--- a/drivers/net/ipa/ipa_table.c
++++ b/drivers/net/ipa/ipa_table.c
+@@ -735,6 +735,10 @@
+ 	virt = dma_alloc_coherent(dev, size, &addr, GFP_KERNEL);
+ 	if (!virt)
+ 		return -ENOMEM;
++	if (!ipa_dma_range_valid(dev, addr, size)) {
++		dma_free_coherent(dev, size, virt, addr);
++		return -ERANGE;
++	}
+ 
+ 	ipa->table_virt = virt;
+ 	ipa->table_addr = addr;
+diff --git a/drivers/net/ipa/ipa_uc.c b/drivers/net/ipa/ipa_uc.c
+--- a/drivers/net/ipa/ipa_uc.c
++++ b/drivers/net/ipa/ipa_uc.c
+@@ -155,6 +155,31 @@
+ 	 */
+ 	switch (shared->response) {
+ 	case IPA_UC_RESPONSE_INIT_COMPLETED:
++		if (ipa->version == IPA_VERSION_6_0) {
++			u16 version = le16_to_cpu(READ_ONCE(shared->interface_version));
++
++			/* Only the upstream common ABI is understood. Never write
++			 * an acknowledgement to an unknown firmware layout.
++			 */
++			if (version != 0x2000) {
++				dev_err_ratelimited(dev, "unknown uC ABI %#x\n", version);
++				return;
++			}
++			mutex_lock(&ipa->qmi.lock);
++			if (!ipa->uc_loaded) {
++				ipa_power_retention(ipa, true);
++				WRITE_ONCE(ipa->uc_loaded, true);
++				if (ipa->qmi.online)
++					schedule_work(&ipa->qmi.ready_work);
++			}
++			if (ipa->uc_powered) {
++				ipa->uc_powered = false;
++				pm_runtime_mark_last_busy(dev);
++				pm_runtime_put_autosuspend(dev);
++			}
++			mutex_unlock(&ipa->qmi.lock);
++			return;
++		}
+ 		if (ipa->uc_powered) {
+ 			ipa->uc_loaded = true;
+ 			ipa_power_retention(ipa, true);
+@@ -184,6 +209,9 @@
+ /* Configure the IPA microcontroller subsystem */
+ void ipa_uc_config(struct ipa *ipa)
+ {
++	BUILD_BUG_ON(offsetof(struct ipa_uc_mem_area, response) != 12);
++	BUILD_BUG_ON(offsetof(struct ipa_uc_mem_area, event) != 20);
++	BUILD_BUG_ON(offsetof(struct ipa_uc_mem_area, interface_version) != 36);
+ 	ipa->uc_powered = false;
+ 	ipa->uc_loaded = false;
+ 	ipa_interrupt_enable(ipa, IPA_IRQ_UC_0);
+@@ -214,6 +242,21 @@
+ 	static bool already;
+ 	int ret;
+ 
++	if (ipa->version == IPA_VERSION_6_0) {
++		/* Per-device proxy reference; an early IRQ may have won. */
++		ret = pm_runtime_resume_and_get(dev);
++		if (ret < 0) {
++			dev_err(dev, "proxy power failed: %d\n", ret);
++			return;
++		}
++		mutex_lock(&ipa->qmi.lock);
++		if (ipa->uc_powered || ipa->uc_loaded)
++			pm_runtime_put_autosuspend(dev);
++		else
++			ipa->uc_powered = true;
++		mutex_unlock(&ipa->qmi.lock);
++		return;
++	}
+ 	if (already)
+ 		return;
+ 	already = true;		/* Only do this on first boot */
+diff --git a/drivers/net/ipa/ipa_qmi.h b/drivers/net/ipa/ipa_qmi.h
+--- a/drivers/net/ipa/ipa_qmi.h
++++ b/drivers/net/ipa/ipa_qmi.h
+@@ -6,6 +6,7 @@
+ #ifndef _IPA_QMI_H_
+ #define _IPA_QMI_H_
+ 
++#include <linux/mutex.h>
+ #include <linux/types.h>
+ #include <linux/workqueue.h>
+ 
+@@ -32,6 +33,11 @@
+ 	/* Information used for the client handle */
+ 	struct sockaddr_qrtr modem_sq;
+ 	struct work_struct init_driver_work;
++	struct mutex lock; /* Serialize SSR, IRQ notification and QMI events. */
++	struct work_struct ready_work;
++	u32 epoch;
++	bool online;
++	bool stopping;
+ 
+ 	/* Flags used in negotiating readiness */
+ 	bool initial_boot;
+@@ -56,6 +62,8 @@
+  * modem's QMI server is started again.
+  */
+ int ipa_qmi_setup(struct ipa *ipa);
++void ipa_qmi_quiesce(struct ipa *ipa);
++void ipa_qmi_reset_modem(struct ipa *ipa);
+ 
+ /**
+  * ipa_qmi_teardown() - Tear down IPA QMI handles

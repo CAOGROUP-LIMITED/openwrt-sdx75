@@ -1,0 +1,704 @@
+diff --git a/drivers/net/ipa/ipa_reg.h b/drivers/net/ipa/ipa_reg.h
+--- a/drivers/net/ipa/ipa_reg.h
++++ b/drivers/net/ipa/ipa_reg.h
+@@ -463,6 +463,7 @@
+ /* ENDP_INIT_SEQ register */
+ enum ipa_reg_endp_init_seq_field_id {
+ 	SEQ_TYPE,
++	SEQ_DPS_V6,	/* Separate DPS selector on v6 */
+ 	SEQ_REP_TYPE,					/* Not IPA v4.5+ */
+ };
+ 
+@@ -485,6 +486,7 @@
+  * supported (or meaningful).
+  */
+ enum ipa_seq_type {
++	IPA_SEQ_V6_DRBIP = 0x1b,	/* MBB WAN producer */
+ 	IPA_SEQ_DMA				= 0x00,
+ 	IPA_SEQ_1_PASS				= 0x02,
+ 	IPA_SEQ_2_PASS_SKIP_LAST_UC		= 0x04,
+diff --git a/drivers/net/ipa/ipa_main.c b/drivers/net/ipa/ipa_main.c
+--- a/drivers/net/ipa/ipa_main.c
++++ b/drivers/net/ipa/ipa_main.c
+@@ -710,7 +710,7 @@
+ 
+ 	/* GSI hardware design limits */
+ 	BUILD_BUG_ON(GSI_CHANNEL_COUNT_MAX > 64);
+-	BUILD_BUG_ON(GSI_EVT_RING_COUNT_MAX > 31);
++	BUILD_BUG_ON(GSI_EVT_RING_COUNT_MAX > 64);
+ 
+ 	/* The number of TREs in a transaction is limited by the channel's
+ 	 * TLV FIFO size.  A transaction structure uses 8-bit fields
+diff --git a/drivers/net/ipa/gsi.h b/drivers/net/ipa/gsi.h
+--- a/drivers/net/ipa/gsi.h
++++ b/drivers/net/ipa/gsi.h
+@@ -8,6 +8,7 @@
+ 
+ #include <linux/completion.h>
+ #include <linux/mutex.h>
++#include <linux/spinlock.h>
+ #include <linux/netdevice.h>
+ #include <linux/types.h>
+ 
+@@ -15,7 +16,7 @@
+ 
+ /* Maximum number of channels and event rings supported by the driver */
+ #define GSI_CHANNEL_COUNT_MAX	41
+-#define GSI_EVT_RING_COUNT_MAX	28
++#define GSI_EVT_RING_COUNT_MAX	41
+ 
+ /* Maximum TLV FIFO size for a channel; 64 here is arbitrary (and high) */
+ #define GSI_TLV_MAX		64
+@@ -142,10 +143,11 @@
+ 	u32 irq;
+ 	u32 channel_count;
+ 	u32 evt_ring_count;
+-	u32 event_bitmap;		/* allocated event rings */
++	spinlock_t irq_lock;	/* IRQ mask updates across NAPI and hard IRQ */
++	u64 event_bitmap;		/* allocated event rings */
+ 	u32 modem_channel_bitmap;	/* modem channels to allocate */
+ 	u32 type_enabled_bitmap;	/* GSI IRQ types enabled */
+-	u32 ieob_enabled_bitmap;	/* IEOB IRQ enabled (event rings) */
++	u64 ieob_enabled_bitmap;	/* IEOB IRQ enabled (event rings) */
+ 	int result;			/* Negative errno (generic commands) */
+ 	struct completion completion;	/* Signals GSI command completion */
+ 	struct mutex mutex;		/* protects commands, programming */
+diff --git a/drivers/net/ipa/gsi.c b/drivers/net/ipa/gsi.c
+--- a/drivers/net/ipa/gsi.c
++++ b/drivers/net/ipa/gsi.c
+@@ -202,12 +202,20 @@
+ 
+ static void gsi_irq_type_enable(struct gsi *gsi, enum gsi_irq_type_id type_id)
+ {
++	unsigned long flags;
++
++	spin_lock_irqsave(&gsi->irq_lock, flags);
+ 	gsi_irq_type_update(gsi, gsi->type_enabled_bitmap | type_id);
++	spin_unlock_irqrestore(&gsi->irq_lock, flags);
+ }
+ 
+ static void gsi_irq_type_disable(struct gsi *gsi, enum gsi_irq_type_id type_id)
+ {
++	unsigned long flags;
++
++	spin_lock_irqsave(&gsi->irq_lock, flags);
+ 	gsi_irq_type_update(gsi, gsi->type_enabled_bitmap & ~type_id);
++	spin_unlock_irqrestore(&gsi->irq_lock, flags);
+ }
+ 
+ /* Event ring commands are performed one at a time.  Their completion
+@@ -215,32 +223,42 @@
+  * only enabled when we issue an event ring command.  Only the event
+  * ring being operated on has this interrupt enabled.
+  */
++static u32 gsi_irq_banks(struct gsi *gsi)
++{
++	return gsi->version == IPA_VERSION_6_0 ? 2 : 1;
++}
++
++static void gsi_event_write(struct gsi *gsi, enum gsi_reg_id id, u64 bits)
++{
++	const struct reg *reg = gsi_reg(gsi, id);
++	u32 bank;
++
++	for (bank = 0; bank < gsi_irq_banks(gsi); bank++)
++		iowrite32((u32)(bits >> (32 * bank)), gsi->virt + reg_n_offset(reg, bank));
++}
++
++static u64 gsi_event_read(struct gsi *gsi, enum gsi_reg_id id)
++{
++	const struct reg *reg = gsi_reg(gsi, id);
++	u64 bits = 0;
++	u32 bank;
++
++	for (bank = 0; bank < gsi_irq_banks(gsi); bank++)
++		bits |= (u64)ioread32(gsi->virt + reg_n_offset(reg, bank)) << (32 * bank);
++	return bits;
++}
++
+ static void gsi_irq_ev_ctrl_enable(struct gsi *gsi, u32 evt_ring_id)
+ {
+-	u32 val = BIT(evt_ring_id);
+-	const struct reg *reg;
+-
+-	/* There's a small chance that a previous command completed
+-	 * after the interrupt was disabled, so make sure we have no
+-	 * pending interrupts before we enable them.
+-	 */
+-	reg = gsi_reg(gsi, CNTXT_SRC_EV_CH_IRQ_CLR);
+-	iowrite32(~0, gsi->virt + reg_offset(reg));
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_EV_CH_IRQ_MSK);
+-	iowrite32(val, gsi->virt + reg_offset(reg));
++	gsi_event_write(gsi, CNTXT_SRC_EV_CH_IRQ_CLR, U64_MAX);
++	gsi_event_write(gsi, CNTXT_SRC_EV_CH_IRQ_MSK, BIT_ULL(evt_ring_id));
+ 	gsi_irq_type_enable(gsi, GSI_EV_CTRL);
+ }
+ 
+-/* Disable event ring control interrupts */
+ static void gsi_irq_ev_ctrl_disable(struct gsi *gsi)
+ {
+-	const struct reg *reg;
+-
+ 	gsi_irq_type_disable(gsi, GSI_EV_CTRL);
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_EV_CH_IRQ_MSK);
+-	iowrite32(0, gsi->virt + reg_offset(reg));
++	gsi_event_write(gsi, CNTXT_SRC_EV_CH_IRQ_MSK, 0);
+ }
+ 
+ /* Channel commands are performed one at a time.  Their completion is
+@@ -248,10 +266,6 @@
+  * enabled when we issue a channel command.  Only the channel being
+  * operated on has this interrupt enabled.
+  */
+-static u32 gsi_ch_banks(struct gsi *gsi)
+-{
+-	return gsi->version == IPA_VERSION_6_0 ? 2 : 1;
+-}
+ 
+ static void gsi_ch_mask(struct gsi *gsi, u32 id, bool enable)
+ {
+@@ -259,7 +273,7 @@
+ 	const struct reg *clr = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_CLR);
+ 	u32 bank;
+ 
+-	for (bank = 0; bank < gsi_ch_banks(gsi); bank++) {
++	for (bank = 0; bank < gsi_irq_banks(gsi); bank++) {
+ 		u32 val = enable && bank == id / 32 ? BIT(id % 32) : 0;
+ 
+ 		if (enable)
+@@ -282,40 +296,35 @@
+ 
+ static void gsi_irq_ieob_enable_one(struct gsi *gsi, u32 evt_ring_id)
+ {
+-	bool enable_ieob = !gsi->ieob_enabled_bitmap;
+-	const struct reg *reg;
+-	u32 val;
+-
+-	gsi->ieob_enabled_bitmap |= BIT(evt_ring_id);
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_IEOB_IRQ_MSK);
+-	val = gsi->ieob_enabled_bitmap;
+-	iowrite32(val, gsi->virt + reg_offset(reg));
+-
+-	/* Enable the interrupt type if this is the first channel enabled */
+-	if (enable_ieob)
+-		gsi_irq_type_enable(gsi, GSI_IEOB);
+-}
+-
+-static void gsi_irq_ieob_disable(struct gsi *gsi, u32 event_mask)
+-{
+-	const struct reg *reg;
+-	u32 val;
++	unsigned long flags;
++
++	spin_lock_irqsave(&gsi->irq_lock, flags);
++	gsi->ieob_enabled_bitmap |= BIT_ULL(evt_ring_id);
++	gsi_event_write(gsi, CNTXT_SRC_IEOB_IRQ_MSK, gsi->ieob_enabled_bitmap);
++	if (!(gsi->type_enabled_bitmap & GSI_IEOB))
++		gsi_irq_type_update(gsi, gsi->type_enabled_bitmap | GSI_IEOB);
++	spin_unlock_irqrestore(&gsi->irq_lock, flags);
++}
++
++/* Caller holds irq_lock. Never schedule a stopped or unassigned ring. */
++static u64 gsi_irq_ieob_disable(struct gsi *gsi, u64 event_mask)
++{
++	u64 active = gsi->ieob_enabled_bitmap & event_mask;
+ 
+ 	gsi->ieob_enabled_bitmap &= ~event_mask;
+-
+-	/* Disable the interrupt type if this was the last enabled channel */
+ 	if (!gsi->ieob_enabled_bitmap)
+-		gsi_irq_type_disable(gsi, GSI_IEOB);
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_IEOB_IRQ_MSK);
+-	val = gsi->ieob_enabled_bitmap;
+-	iowrite32(val, gsi->virt + reg_offset(reg));
++		gsi_irq_type_update(gsi, gsi->type_enabled_bitmap & ~GSI_IEOB);
++	gsi_event_write(gsi, CNTXT_SRC_IEOB_IRQ_MSK, gsi->ieob_enabled_bitmap);
++	return active;
+ }
+ 
+ static void gsi_irq_ieob_disable_one(struct gsi *gsi, u32 evt_ring_id)
+ {
+-	gsi_irq_ieob_disable(gsi, BIT(evt_ring_id));
++	unsigned long flags;
++
++	spin_lock_irqsave(&gsi->irq_lock, flags);
++	gsi_irq_ieob_disable(gsi, BIT_ULL(evt_ring_id));
++	spin_unlock_irqrestore(&gsi->irq_lock, flags);
+ }
+ 
+ /* Enable all GSI_interrupt types */
+@@ -330,7 +339,7 @@
+ 	reg = gsi_reg(gsi, CNTXT_GLOB_IRQ_EN);
+ 	iowrite32(ERROR_INT, gsi->virt + reg_offset(reg));
+ 
+-	gsi_irq_type_update(gsi, gsi->type_enabled_bitmap | GSI_GLOB_EE);
++	gsi_irq_type_enable(gsi, GSI_GLOB_EE);
+ 
+ 	/* General GSI interrupts are reported to all EEs; if they occur
+ 	 * they are unrecoverable (without reset).  A breakpoint interrupt
+@@ -343,15 +352,18 @@
+ 	val |= MCS_STACK_OVRFLOW;
+ 	iowrite32(val, gsi->virt + reg_offset(reg));
+ 
+-	gsi_irq_type_update(gsi, gsi->type_enabled_bitmap | GSI_GENERAL);
++	gsi_irq_type_enable(gsi, GSI_GENERAL);
+ }
+ 
+ /* Disable all GSI interrupt types */
+ static void gsi_irq_disable(struct gsi *gsi)
+ {
+ 	const struct reg *reg;
+-
++	unsigned long flags;
++
++	spin_lock_irqsave(&gsi->irq_lock, flags);
+ 	gsi_irq_type_update(gsi, 0);
++	spin_unlock_irqrestore(&gsi->irq_lock, flags);
+ 
+ 	/* Clear the type-specific interrupt masks set by gsi_irq_enable() */
+ 	reg = gsi_reg(gsi, CNTXT_GSI_IRQ_EN);
+@@ -1141,7 +1153,7 @@
+ 	bool done = false;
+ 	u32 bank;
+ 
+-	for (bank = 0; bank < gsi_ch_banks(gsi); bank++) {
++	for (bank = 0; bank < gsi_irq_banks(gsi); bank++) {
+ 		u32 bits = ioread32(gsi->virt + reg_n_offset(st, bank));
+ 
+ 		if (!bits)
+@@ -1158,22 +1170,12 @@
+ /* Event ring control interrupt handler */
+ static void gsi_isr_evt_ctrl(struct gsi *gsi)
+ {
+-	const struct reg *reg;
+-	u32 event_mask;
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_EV_CH_IRQ);
+-	event_mask = ioread32(gsi->virt + reg_offset(reg));
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_EV_CH_IRQ_CLR);
+-	iowrite32(event_mask, gsi->virt + reg_offset(reg));
+-
+-	while (event_mask) {
+-		u32 evt_ring_id = __ffs(event_mask);
+-
+-		event_mask ^= BIT(evt_ring_id);
+-
++	u64 bits = gsi_event_read(gsi, CNTXT_SRC_EV_CH_IRQ);
++	u64 enabled = gsi_event_read(gsi, CNTXT_SRC_EV_CH_IRQ_MSK);
++
++	gsi_event_write(gsi, CNTXT_SRC_EV_CH_IRQ_CLR, bits);
++	if (bits & enabled)
+ 		complete(&gsi->completion);
+-	}
+ }
+ 
+ /* Global channel error interrupt handler */
+@@ -1237,6 +1239,15 @@
+ 	which = reg_decode(log_reg, ERR_VIRT_IDX, val);
+ 	code = reg_decode(log_reg, ERR_CODE, val);
+ 
++	/* Do not associate another EE's error with an AP command. */
++	if (gsi->version == IPA_VERSION_6_0 &&
++	    (ee != GSI_EE_AP ||
++	     (type == GSI_ERR_TYPE_CHAN && which >= gsi->channel_count) ||
++	     (type == GSI_ERR_TYPE_EVT &&
++	      (which >= gsi->evt_ring_count || !gsi->evt_ring[which].channel)))) {
++		dev_warn_ratelimited(gsi->dev, "unassigned GSI error %#x\n", val);
++		return;
++	}
+ 	if (type == GSI_ERR_TYPE_CHAN)
+ 		gsi_isr_glob_chan_err(gsi, ee, which, code);
+ 	else if (type == GSI_ERR_TYPE_EVT)
+@@ -1323,23 +1334,21 @@
+ /* I/O completion interrupt event */
+ static void gsi_isr_ieob(struct gsi *gsi)
+ {
+-	const struct reg *reg;
+-	u32 event_mask;
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_IEOB_IRQ);
+-	event_mask = ioread32(gsi->virt + reg_offset(reg));
+-
+-	gsi_irq_ieob_disable(gsi, event_mask);
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_IEOB_IRQ_CLR);
+-	iowrite32(event_mask, gsi->virt + reg_offset(reg));
+-
+-	while (event_mask) {
+-		u32 evt_ring_id = __ffs(event_mask);
+-
+-		event_mask ^= BIT(evt_ring_id);
+-
+-		napi_schedule(&gsi->evt_ring[evt_ring_id].channel->napi);
++	unsigned long flags;
++	u64 bits, active;
++
++	spin_lock_irqsave(&gsi->irq_lock, flags);
++	bits = gsi_event_read(gsi, CNTXT_SRC_IEOB_IRQ);
++	active = gsi_irq_ieob_disable(gsi, bits);
++	gsi_event_write(gsi, CNTXT_SRC_IEOB_IRQ_CLR, bits);
++	spin_unlock_irqrestore(&gsi->irq_lock, flags);
++
++	while (active) {
++		u32 id = __ffs64(active);
++
++		active &= active - 1;
++		if (id < gsi->evt_ring_count && gsi->evt_ring[id].channel)
++			napi_schedule(&gsi->evt_ring[id].channel->napi);
+ 	}
+ }
+ 
+@@ -1570,13 +1579,13 @@
+ {
+ 	u32 evt_ring_id;
+ 
+-	if (gsi->event_bitmap == ~0U) {
++	if (gsi->event_bitmap == U64_MAX) {
+ 		dev_err(gsi->dev, "event rings exhausted\n");
+ 		return -ENOSPC;
+ 	}
+ 
+-	evt_ring_id = ffz(gsi->event_bitmap);
+-	gsi->event_bitmap |= BIT(evt_ring_id);
++	evt_ring_id = __ffs64(~gsi->event_bitmap);
++	gsi->event_bitmap |= BIT_ULL(evt_ring_id);
+ 
+ 	return (int)evt_ring_id;
+ }
+@@ -1584,7 +1593,7 @@
+ /* Free a previously-allocated event ring id */
+ static void gsi_evt_ring_id_free(struct gsi *gsi, u32 evt_ring_id)
+ {
+-	gsi->event_bitmap &= ~BIT(evt_ring_id);
++	gsi->event_bitmap &= ~BIT_ULL(evt_ring_id);
+ }
+ 
+ /* Ring a channel doorbell, reporting the first un-filled entry */
+@@ -1701,11 +1710,11 @@
+  * initializes the map so all events supported by the hardware are available,
+  * then precludes any reserved events from being allocated.
+  */
+-static u32 gsi_event_bitmap_init(u32 evt_ring_max)
+-{
+-	u32 event_bitmap = GENMASK(BITS_PER_LONG - 1, evt_ring_max);
+-
+-	event_bitmap |= GENMASK(GSI_MHI_EVENT_ID_END, GSI_MHI_EVENT_ID_START);
++static u64 gsi_event_bitmap_init(u32 evt_ring_max)
++{
++	u64 event_bitmap = ~GENMASK_ULL(evt_ring_max - 1, 0);
++
++	event_bitmap |= GENMASK_ULL(GSI_MHI_EVENT_ID_END, GSI_MHI_EVENT_ID_START);
+ 
+ 	return event_bitmap;
+ }
+@@ -1720,6 +1729,8 @@
+ 	if (!gsi_channel_initialized(channel))
+ 		return 0;
+ 
++	if (evt_ring_id >= gsi->evt_ring_count)
++		return -ERANGE;
+ 	ret = gsi_evt_ring_alloc_command(gsi, evt_ring_id);
+ 	if (ret)
+ 		return ret;
+@@ -1977,7 +1988,7 @@
+ 	/* Disable all interrupt types */
+ 	gsi_irq_type_update(gsi, 0);
+ 
+-	/* Event IDs remain below 28. Mask the unused upper bank too. */
++	/* Start with both banks masked before registering the interrupt. */
+ 	if (gsi->version == IPA_VERSION_6_0) {
+ 		static const enum gsi_reg_id upper[] = {
+ 			CNTXT_SRC_CH_IRQ_MSK, CNTXT_SRC_EV_CH_IRQ_MSK,
+@@ -2039,7 +2050,7 @@
+ 	if (gsi->version < IPA_VERSION_3_5_1) {
+ 		/* No HW_PARAM_2 register prior to IPA v3.5.1, assume the max */
+ 		gsi->channel_count = 28; /* Legacy single-bank limit */
+-		gsi->evt_ring_count = GSI_EVT_RING_COUNT_MAX;
++		gsi->evt_ring_count = 28;
+ 
+ 		return 0;
+ 	}
+@@ -2072,6 +2083,8 @@
+ 		dev_err(dev, "GSI reports zero event rings supported\n");
+ 		return -EINVAL;
+ 	}
++	if (gsi->version < IPA_VERSION_6_0 && count > 28)
++		count = 28;
+ 	if (count > GSI_EVT_RING_COUNT_MAX) {
+ 		dev_warn(dev,
+ 			 "limiting to %u event rings; hardware supports %u\n",
+@@ -2325,7 +2338,8 @@
+ 	/* IPA v4.2 requires the AP to allocate channels for the modem */
+ 	modem_alloc = gsi->version == IPA_VERSION_4_2;
+ 
+-	gsi->event_bitmap = gsi_event_bitmap_init(GSI_EVT_RING_COUNT_MAX);
++	gsi->event_bitmap = gsi_event_bitmap_init(gsi->version == IPA_VERSION_6_0 ?
++					  GSI_EVT_RING_COUNT_MAX : 28);
+ 	gsi->ieob_enabled_bitmap = 0;
+ 
+ 	/* The endpoint data array is indexed by endpoint name */
+@@ -2412,6 +2426,7 @@
+ 	if (ret)
+ 		goto err_reg_exit;
+ 
++	spin_lock_init(&gsi->irq_lock);
+ 	mutex_init(&gsi->mutex);
+ 
+ 	return 0;
+diff --git a/drivers/net/ipa/ipa_endpoint.c b/drivers/net/ipa/ipa_endpoint.c
+--- a/drivers/net/ipa/ipa_endpoint.c
++++ b/drivers/net/ipa/ipa_endpoint.c
+@@ -1216,7 +1216,14 @@
+ 	reg = ipa_reg(ipa, ENDP_INIT_SEQ);
+ 
+ 	/* Low-order byte configures primary packet processing */
+-	val = reg_encode(reg, SEQ_TYPE, endpoint->config.tx.seq_type);
++	if (ipa->version == IPA_VERSION_6_0) {
++		u32 seq = endpoint->config.tx.seq_type;
++
++		val = reg_encode(reg, SEQ_TYPE, seq & 0x1f);
++		val |= reg_encode(reg, SEQ_DPS_V6, (seq >> 8) & 0x1f);
++	} else {
++		val = reg_encode(reg, SEQ_TYPE, endpoint->config.tx.seq_type);
++	}
+ 
+ 	/* Second byte (if supported) configures replicated packet processing */
+ 	if (ipa->version < IPA_VERSION_4_5)
+diff --git a/drivers/net/ipa/ipa_mem.c b/drivers/net/ipa/ipa_mem.c
+--- a/drivers/net/ipa/ipa_mem.c
++++ b/drivers/net/ipa/ipa_mem.c
+@@ -115,6 +115,9 @@
+ 	offset = ipa->mem_offset + mem->offset;
+ 
+ 	reg = ipa_reg(ipa, LOCAL_PKT_PROC_CNTXT);
++	/* v6 reserves the low three bits; reg_encode restores their shift. */
++	if (ipa->version == IPA_VERSION_6_0)
++		offset >>= 3;
+ 	val = reg_encode(reg, IPA_BASE_ADDR, offset);
+ 	iowrite32(val, ipa->reg_virt + reg_offset(reg));
+ 
+@@ -300,7 +303,13 @@
+ 	for (i = 0; i < ipa->mem_count; i++) {
+ 		const struct ipa_mem *mem = &ipa->mem[i];
+ 
+-		if (mem->offset + mem->size <= limit)
++		/* Validate all regions before issuing any command, including hash tables. */
++		if (ipa->version == IPA_VERSION_6_0 &&
++		    (!IS_ALIGNED(ipa->mem_offset | mem->offset, 8) ||
++		     ipa->mem_offset > GENMASK(18, 3) ||
++		     mem->offset > GENMASK(18, 3) - ipa->mem_offset))
++			return false;
++		if (mem->offset <= limit && mem->size <= limit - mem->offset)
+ 			continue;
+ 
+ 		dev_err(dev, "region %u ends beyond memory limit (0x%08x)\n",
+@@ -480,6 +489,11 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/* SDX75 AP additional mapping is fixed. Do not map adjacent pages. */
++	if (ipa->version == IPA_VERSION_6_0 &&
++	    (addr != 0x14688000 || size != 0x2000 ||
++	     !IS_ALIGNED(addr | size, PAGE_SIZE)))
++		return -ERANGE;
+ 	/* Align the address down and the size up to page boundaries */
+ 	phys = addr & PAGE_MASK;
+ 	size = PAGE_ALIGN(size + addr - phys);
+@@ -550,6 +564,9 @@
+ 
+ 	if (!size)
+ 		return 0;	/* SMEM memory not used */
++
++	if (ipa->version == IPA_VERSION_6_0 && (item != 497 || size != 0xb000))
++		return -EINVAL;
+ 
+ 	/* SMEM is memory shared between the AP and another system entity
+ 	 * (in this case, the modem).  An allocation from SMEM is persistent
+@@ -590,7 +607,8 @@
+ 	/* Align the address down and the size up to a page boundary */
+ 	addr = qcom_smem_virt_to_phys(virt);
+ 	if (ipa->version == IPA_VERSION_6_0 &&
+-	    (!addr || actual != 0xb000 || addr > U32_MAX - 0xafff))
++	    (actual != 0xb000 || addr < 0x87e20000ULL ||
++	     addr > 0x87ee0000ULL - actual))
+ 		return -ERANGE;
+ 	phys = addr & PAGE_MASK;
+ 	size = PAGE_ALIGN(size + addr - phys);
+@@ -653,6 +671,9 @@
+ 	if (!ipa_table_mem_valid(ipa, true))
+ 		return -EINVAL;
+ 
++	/* A 64-bit DMA mask does not imply that the AP context is attached. */
++	if (ipa->version == IPA_VERSION_6_0 && !iommu_get_domain_for_dev(dev))
++		return -ENODEV;
+ 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
+ 	if (ret) {
+ 		dev_err(dev, "error %d setting DMA mask\n", ret);
+diff --git a/drivers/net/ipa/reg/ipa_reg-v6.0.c b/drivers/net/ipa/reg/ipa_reg-v6.0.c
+--- a/drivers/net/ipa/reg/ipa_reg-v6.0.c
++++ b/drivers/net/ipa/reg/ipa_reg-v6.0.c
+@@ -137,8 +137,7 @@
+ REG_FIELDS(FILT_ROUT_CACHE_FLUSH, filt_rout_cache_flush, 0x00000404);
+ 
+ static const u32 reg_local_pkt_proc_cntxt_fmask[] = {
+-	[IPA_BASE_ADDR]					= GENMASK(17, 0),
+-						/* Bits 18-31 reserved */
++	[IPA_BASE_ADDR]					= GENMASK(18, 3),
+ };
+ 
+ /* Offset must be a multiple of 8 */
+@@ -218,8 +217,6 @@
+ static const u32 reg_src_rsrc_grp_45_rsrc_type_fmask[] = {
+ 	[X_MIN_LIM] = GENMASK(7, 0),
+ 	[X_MAX_LIM] = GENMASK(15, 8),
+-	[Y_MIN_LIM] = GENMASK(23, 16),
+-	[Y_MAX_LIM] = GENMASK(31, 24),
+ };
+ 
+ REG_STRIDE_FIELDS(SRC_RSRC_GRP_45_RSRC_TYPE, src_rsrc_grp_45_rsrc_type, 0x00000508, 0x0020);
+@@ -238,8 +235,6 @@
+ static const u32 reg_dst_rsrc_grp_23_rsrc_type_fmask[] = {
+ 	[X_MIN_LIM] = GENMASK(7, 0),
+ 	[X_MAX_LIM] = GENMASK(15, 8),
+-	[Y_MIN_LIM] = GENMASK(23, 16),
+-	[Y_MAX_LIM] = GENMASK(31, 24),
+ };
+ 
+ REG_STRIDE_FIELDS(DST_RSRC_GRP_23_RSRC_TYPE, dst_rsrc_grp_23_rsrc_type, 0x00000604, 0x0010);
+@@ -373,8 +368,8 @@
+ REG_STRIDE_FIELDS(ENDP_INIT_RSRC_GRP, endp_init_rsrc_grp, 0x00001038, 0x0100);
+ 
+ static const u32 reg_endp_init_seq_fmask[] = {
+-	[SEQ_TYPE]					= GENMASK(7, 0),
+-						/* Bits 8-31 reserved */
++	[SEQ_TYPE] = GENMASK(4, 0),
++	[SEQ_DPS_V6] = GENMASK(12, 8),
+ };
+ 
+ REG_STRIDE_FIELDS(ENDP_INIT_SEQ, endp_init_seq, 0x0000103c, 0x0100);
+diff --git a/drivers/net/ipa/reg/gsi_reg-v6.0.c b/drivers/net/ipa/reg/gsi_reg-v6.0.c
+--- a/drivers/net/ipa/reg/gsi_reg-v6.0.c
++++ b/drivers/net/ipa/reg/gsi_reg-v6.0.c
+@@ -211,8 +211,7 @@
+ 	[ERR_ARG2]					= GENMASK(7, 4),
+ 	[ERR_ARG1]					= GENMASK(11, 8),
+ 	[ERR_CODE]					= GENMASK(15, 12),
+-						/* Bits 16-18 reserved */
+-	[ERR_VIRT_IDX]					= GENMASK(23, 19),
++	[ERR_VIRT_IDX]					= GENMASK(23, 16),
+ 	[ERR_TYPE]					= GENMASK(27, 24),
+ 	[ERR_EE]					= GENMASK(31, 28),
+ };
+diff --git a/drivers/net/ipa/data/ipa_data-v6.0.c b/drivers/net/ipa/data/ipa_data-v6.0.c
+--- a/drivers/net/ipa/data/ipa_data-v6.0.c
++++ b/drivers/net/ipa/data/ipa_data-v6.0.c
+@@ -77,7 +77,7 @@
+ 				.qmap		= true,
+ 				.status_enable	= true,
+ 				.tx = {
+-					.seq_type = IPA_SEQ_2_PASS_SKIP_LAST_UC,
++					.seq_type = IPA_SEQ_V6_DRBIP,
+ 					.status_endpoint =
+ 						IPA_ENDPOINT_MODEM_AP_RX,
+ 				},
+diff --git a/drivers/net/ipa/ipa_cmd.c b/drivers/net/ipa/ipa_cmd.c
+--- a/drivers/net/ipa/ipa_cmd.c
++++ b/drivers/net/ipa/ipa_cmd.c
+@@ -189,6 +189,12 @@
+ 		return false;
+ 	}
+ 
++	/* v6 table and header addresses are in 8-byte units, unlike DMA. */
++	if (ipa->version == IPA_VERSION_6_0) {
++		if (!IS_ALIGNED(mem->offset | ipa->mem_offset, 8))
++			return false;
++		offset_max <<= 3;
++	}
+ 	/* Offset must fit in the immediate command field that holds it */
+ 	if (mem->offset > offset_max ||
+ 	    ipa->mem_offset > offset_max - mem->offset) {
+@@ -227,6 +233,11 @@
+ 	offset = mem->offset;
+ 	size = mem->size;
+ 
++	if (ipa->version == IPA_VERSION_6_0) {
++		if (!IS_ALIGNED(offset | ipa->mem_offset, 8))
++			return false;
++		offset_max <<= 3;
++	}
+ 	/* Make sure the offset fits in the IPA command */
+ 	if (offset > offset_max || ipa->mem_offset > offset_max - offset) {
+ 		dev_err(dev, "header table region offset too large\n");
+@@ -371,6 +382,8 @@
+ 
+ 	/* Record the non-hash table offset and size */
+ 	offset += ipa->mem_offset;
++	if (ipa->version == IPA_VERSION_6_0)
++		offset >>= 3;
+ 	val = u64_encode_bits(offset, IP_FLTRT_FLAGS_NHASH_ADDR_FMASK);
+ 	val |= u64_encode_bits(size, IP_FLTRT_FLAGS_NHASH_SIZE_FMASK);
+ 
+@@ -378,6 +391,8 @@
+ 	if (hash_size) {
+ 		/* Record the hash table offset and size */
+ 		hash_offset += ipa->mem_offset;
++		if (ipa->version == IPA_VERSION_6_0)
++			hash_offset >>= 3;
+ 		val |= u64_encode_bits(hash_offset,
+ 				       IP_FLTRT_FLAGS_HASH_ADDR_FMASK);
+ 		val |= u64_encode_bits(hash_size,
+@@ -418,6 +433,8 @@
+ 	cmd_payload = ipa_cmd_payload_alloc(ipa, &payload_addr);
+ 	payload = &cmd_payload->hdr_init_local;
+ 
++	if (ipa->version == IPA_VERSION_6_0)
++		offset >>= 3;
+ 	payload->hdr_table_addr = cpu_to_le64(addr);
+ 	flags = u32_encode_bits(size, HDR_INIT_LOCAL_FLAGS_TABLE_SIZE_FMASK);
+ 	flags |= u32_encode_bits(offset, HDR_INIT_LOCAL_FLAGS_HDR_ADDR_FMASK);
+@@ -518,11 +535,13 @@
+ 	union ipa_cmd_payload *cmd_payload;
+ 	dma_addr_t payload_addr;
+ 	u16 flags;
+-
+-	/* size and offset must fit in 16 bit fields */
+-	WARN_ON(!size);
+-	WARN_ON(size > U16_MAX);
+-	WARN_ON(offset > U16_MAX || ipa->mem_offset > U16_MAX - offset);
++	u32 max_addr = ipa->version == IPA_VERSION_6_0 ? GENMASK(19, 0) : U16_MAX;
++
++	/* Reject truncation before filling a descriptor. */
++	if (WARN_ON_ONCE(!size || offset > max_addr ||
++			 ipa->mem_offset > max_addr - offset ||
++			 size - 1 > max_addr - offset - ipa->mem_offset))
++		return;
+ 
+ 	offset += ipa->mem_offset;
+ 
+@@ -533,7 +552,7 @@
+ 	 * never needed for current code, so it's 0 regardless of version.
+ 	 */
+ 	payload->size = cpu_to_le16(size);
+-	payload->local_addr = cpu_to_le16(offset);
++	payload->local_addr = cpu_to_le16(offset & U16_MAX);
+ 	/* payload->flags:
+ 	 *   direction:		0 = write to IPA, 1 read from IPA
+ 	 * Starting at v4.0 these are reserved; either way, all zero:
+@@ -542,7 +561,11 @@
+ 	 * Instead, for v4.0+ these are encoded in the opcode.  But again
+ 	 * since both values are 0 we won't bother OR'ing them in.
+ 	 */
+-	flags = toward_ipa ? 0 : DMA_SHARED_MEM_FLAGS_DIRECTION_FMASK;
++	/* v6 local_addr occupies bits 32..51; direction is bit 52. */
++	if (ipa->version == IPA_VERSION_6_0)
++		flags = (offset >> 16) | (toward_ipa ? 0 : BIT(4));
++	else
++		flags = toward_ipa ? 0 : DMA_SHARED_MEM_FLAGS_DIRECTION_FMASK;
+ 	payload->flags = cpu_to_le16(flags);
+ 	payload->system_addr = cpu_to_le64(addr);
+ 

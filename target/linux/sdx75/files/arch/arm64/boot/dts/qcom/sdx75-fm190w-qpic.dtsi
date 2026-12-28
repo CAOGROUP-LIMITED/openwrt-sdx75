@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* SDX75 QPIC resources backported from upstream qcom/sdx75.dtsi.
+ * Both devices stay off during RAM bring-up. Never infer a fixed MTD
+ * map from the factory programming XML; the bootloader provides SMEM.
+ */
+&soc {
+	qpic_bam: dma-controller@1c9c000 {
+		compatible = "qcom,bam-v1.7.0";
+		reg = <0 0x01c9c000 0 0x1c000>;
+		interrupts = <GIC_SPI 135 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&rpmhcc RPMH_QPIC_CLK>;
+		clock-names = "bam_clk";
+		#dma-cells = <1>;
+		qcom,ee = <0>;
+		qcom,controlled-remotely;
+		iommus = <&apps_smmu 0x100 0x3>;
+		dma-coherent;
+		status = "disabled";
+	};
+
+	qpic_nand: nand-controller@1cc8000 {
+		compatible = "qcom,sdx75-nand", "qcom,sdx55-nand";
+		reg = <0 0x01cc8000 0 0x10000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clocks = <&rpmhcc RPMH_QPIC_CLK>, <&sleep_clk>;
+		clock-names = "core", "aon";
+		dmas = <&qpic_bam 0>, <&qpic_bam 1>, <&qpic_bam 2>;
+		dma-names = "tx", "rx", "cmd";
+		iommus = <&apps_smmu 0x100 0x3>;
+		status = "disabled";
+
+		nand@0 {
+			reg = <0>;
+			/* Let the chip supply its ECC requirement; do not force BCH8. */
+			nand-ecc-step-size = <512>;
+			partitions {
+				compatible = "qcom,smem-part";
+			};
+		};
+	};
+};

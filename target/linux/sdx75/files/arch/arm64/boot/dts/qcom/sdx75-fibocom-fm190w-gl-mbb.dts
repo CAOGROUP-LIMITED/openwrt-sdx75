@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+#include "sdx75.dtsi"
+#include "pmk8550.dtsi"
+#include "pmx75.dtsi"
+#include "sdx75-fm190w-qpic.dtsi"
+
+/ {
+	model = "Fibocom FM190W-GL MBB (FM190W_GL_01_00)";
+	compatible = "fibocom,fm190w-gl", "qcom,sdx75";
+	/* Preserve the factory ABL selection tuples, not vendor phandles. */
+	qcom,msm-id = <0x244 0x10000>, <0x262 0x10000>,
+		      <0x22c 0x10000>, <0x261 0x10000>;
+	qcom,board-id = <0x2010022 0x402>, <0x2010022 0x302>;
+	oem,project-name = "PRJ_FM190W_GL_01_00";
+
+	/* Vendor ABL populates /memory with discontiguous guest RAM banks. */
+	/delete-node/ memory@80000000;
+
+	aliases {
+		serial0 = &uart1;
+	};
+
+	memory {
+		device_type = "memory";
+		reg = <0 0 0 0>;
+	};
+
+	/* Keep all upstream carveouts, including the hypervisor ranges. */
+	reserved-memory {
+		llcc-tcm@15800000 {
+			reg = <0 0x15800000 0 0x800000>;
+			no-map;
+		};
+	};
+};
+
+&chosen {
+	stdout-path = "serial0:115200n8";
+};
+
+/* The factory FDT describes 32 kHz rather than the IDP default. */
+&sleep_clk {
+	clock-frequency = <32000>;
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&uart1 {
+	status = "okay";
+};
+
+/* SE1 TX/RX use TLMM 12/13. Match vendor sleep instead of IDP pull-down. */
+&qupv3_se1_2uart_sleep {
+	/delete-property/ bias-pull-down;
+	output-high;
+};
+
+/* Do not copy the IDP 110..115 reservation or enable SE5 on 110/111. */
+&tlmm {
+	status = "okay";
+};
+
+&spmi_bus {
+	pmic@a {
+		compatible = "qcom,spmi-pmic";
+		reg = <10 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		temp-alarm@a00 {
+			compatible = "qcom,spmi-temp-alarm";
+			reg = <0xa00>;
+			interrupts = <10 10 0 IRQ_TYPE_EDGE_BOTH>;
+			#thermal-sensor-cells = <0>;
+		};
+	};
+};
+
+/* Only factory voltage constraints. No guessed IDP supply wiring or votes.
+ * Performance-level resources are managed by RPMh power domains.
+ */
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pmx75-rpmh-regulators";
+		qcom,pmic-id = "b";
+
+		pmx75_s2: smps2 {
+			regulator-name = "pmx75_s2";
+			regulator-min-microvolt = <1224000>;
+			regulator-max-microvolt = <1350000>;
+		};
+
+		pmx75_s4: smps4 {
+			regulator-name = "pmx75_s4";
+			regulator-min-microvolt = <1824000>;
+			regulator-max-microvolt = <1904000>;
+		};
+
+		pmx75_s7: smps7 {
+			regulator-name = "pmx75_s7";
+			regulator-min-microvolt = <352000>;
+			regulator-max-microvolt = <1060000>;
+		};
+
+		pmx75_s8: smps8 {
+			regulator-name = "pmx75_s8";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1100000>;
+		};
+
+		pmx75_s9: smps9 {
+			regulator-name = "pmx75_s9";
+			regulator-min-microvolt = <300000>;
+			regulator-max-microvolt = <1040000>;
+		};
+
+		pmx75_l1: ldo1 {
+			regulator-name = "pmx75_l1";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		pmx75_l2: ldo2 {
+			regulator-name = "pmx75_l2";
+			regulator-min-microvolt = <1000000>;
+			regulator-max-microvolt = <1160000>;
+		};
+
+		pmx75_l3: ldo3 {
+			regulator-name = "pmx75_l3";
+			regulator-min-microvolt = <300000>;
+			regulator-max-microvolt = <1040000>;
+		};
+
+		pmx75_l4: ldo4 {
+			regulator-name = "pmx75_l4";
+			regulator-min-microvolt = <864000>;
+			regulator-max-microvolt = <912000>;
+		};
+
+		pmx75_l5: ldo5 {
+			regulator-name = "pmx75_l5";
+			regulator-min-microvolt = <1770000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pmx75_l6: ldo6 {
+			regulator-name = "pmx75_l6";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pmx75_l7: ldo7 {
+			regulator-name = "pmx75_l7";
+			regulator-min-microvolt = <300000>;
+			regulator-max-microvolt = <960000>;
+		};
+
+		pmx75_l8: ldo8 {
+			regulator-name = "pmx75_l8";
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <800000>;
+		};
+
+		pmx75_l9: ldo9 {
+			regulator-name = "pmx75_l9";
+			regulator-min-microvolt = <752000>;
+			regulator-max-microvolt = <800000>;
+		};
+
+		pmx75_l10: ldo10 {
+			regulator-name = "pmx75_l10";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3088000>;
+		};
+
+		pmx75_l11: ldo11 {
+			regulator-name = "pmx75_l11";
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <2928000>;
+		};
+
+		pmx75_l12: ldo12 {
+			regulator-name = "pmx75_l12";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		pmx75_l13: ldo13 {
+			regulator-name = "pmx75_l13";
+			regulator-min-microvolt = <1704000>;
+			regulator-max-microvolt = <2928000>;
+		};
+
+		pmx75_l14: ldo14 {
+			regulator-name = "pmx75_l14";
+			regulator-min-microvolt = <300000>;
+			regulator-max-microvolt = <800000>;
+		};
+
+		pmx75_l15: ldo15 {
+			regulator-name = "pmx75_l15";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		pmx75_l16: ldo16 {
+			regulator-name = "pmx75_l16";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <920000>;
+		};
+
+		pmx75_l19: ldo19 {
+			regulator-name = "pmx75_l19";
+			regulator-min-microvolt = <900000>;
+			regulator-max-microvolt = <960000>;
+		};
+
+		pmx75_l20: ldo20 {
+			regulator-name = "pmx75_l20";
+			regulator-min-microvolt = <912000>;
+			regulator-max-microvolt = <952000>;
+		};
+
+		pmx75_l21: ldo21 {
+			regulator-name = "pmx75_l21";
+			regulator-min-microvolt = <300000>;
+			regulator-max-microvolt = <1000000>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pmg1110-rpmh-regulators";
+		qcom,pmic-id = "k";
+
+		pmg1110_s1: smps1 {
+			regulator-name = "pmg1110_s1";
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <1000000>;
+		};
+	};
+};
+
+/* RAM-only phase: avoid modem startup, removable storage and USB. */
+
+#include "sdx75-fm190w-modem.dtsi"
+
+&sdhc {
+	status = "disabled";
+};
+
+#include "sdx75-fm190w-io.dtsi"

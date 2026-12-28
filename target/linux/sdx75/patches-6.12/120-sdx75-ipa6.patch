@@ -1,0 +1,1966 @@
+diff --git a/drivers/net/ipa/Makefile b/drivers/net/ipa/Makefile
+--- a/drivers/net/ipa/Makefile
++++ b/drivers/net/ipa/Makefile
+@@ -2,12 +2,12 @@
+ #
+ # Makefile for the Qualcomm IPA driver.
+ 
+-IPA_REG_VERSIONS	:=	3.1 3.5.1 4.2 4.5 4.7 4.9 4.11 5.0 5.5
++IPA_REG_VERSIONS	:=	3.1 3.5.1 4.2 4.5 4.7 4.9 4.11 5.0 5.5 6.0
+ 
+ # Some IPA versions can reuse another set of GSI register definitions.
+-GSI_REG_VERSIONS	:=	3.1 3.5.1 4.0 4.5 4.9 4.11 5.0
++GSI_REG_VERSIONS	:=	3.1 3.5.1 4.0 4.5 4.9 4.11 5.0 6.0
+ 
+-IPA_DATA_VERSIONS	:=	3.1 3.5.1 4.2 4.5 4.7 4.9 4.11 5.0 5.5
++IPA_DATA_VERSIONS	:=	3.1 3.5.1 4.2 4.5 4.7 4.9 4.11 5.0 5.5 6.0
+ 
+ obj-$(CONFIG_QCOM_IPA)	+=	ipa.o
+ 
+diff --git a/drivers/net/ipa/ipa_version.h b/drivers/net/ipa/ipa_version.h
+--- a/drivers/net/ipa/ipa_version.h
++++ b/drivers/net/ipa/ipa_version.h
+@@ -23,6 +23,7 @@
+  * @IPA_VERSION_4_11:	IPA version 4.11/GSI version 2.11 (2.1.1)
+  * @IPA_VERSION_5_0:	IPA version 5.0/GSI version 3.0
+  * @IPA_VERSION_5_1:	IPA version 5.1/GSI version 3.0
++ * @IPA_VERSION_6_0: IPA and GSI 6.0 (experimental SDX75)
+  * @IPA_VERSION_5_5:	IPA version 5.5/GSI version 5.5
+  * @IPA_VERSION_COUNT:	Number of defined IPA versions
+  *
+@@ -44,6 +45,7 @@
+ 	IPA_VERSION_5_0,
+ 	IPA_VERSION_5_1,
+ 	IPA_VERSION_5_5,
++	IPA_VERSION_6_0,
+ 	IPA_VERSION_COUNT,			/* Last; not a version */
+ };
+ 
+diff --git a/drivers/net/ipa/ipa_sysfs.c b/drivers/net/ipa/ipa_sysfs.c
+--- a/drivers/net/ipa/ipa_sysfs.c
++++ b/drivers/net/ipa/ipa_sysfs.c
+@@ -41,6 +41,8 @@
+ 		return "5.1";
+ 	case IPA_VERSION_5_5:
+ 		return "5.5";
++	case IPA_VERSION_6_0:
++		return "6.0";
+ 	default:
+ 		return "0.0";	/* Should not happen */
+ 	}
+diff --git a/drivers/net/ipa/ipa_reg.c b/drivers/net/ipa/ipa_reg.c
+--- a/drivers/net/ipa/ipa_reg.c
++++ b/drivers/net/ipa/ipa_reg.c
+@@ -14,6 +14,12 @@
+ static bool ipa_reg_id_valid(struct ipa *ipa, enum ipa_reg_id reg_id)
+ {
+ 	enum ipa_version version = ipa->version;
++
++	if (version == IPA_VERSION_6_0 &&
++	    (reg_id == DST_RSRC_GRP_45_RSRC_TYPE ||
++	     reg_id == SRC_RSRC_GRP_67_RSRC_TYPE ||
++	     reg_id == DST_RSRC_GRP_67_RSRC_TYPE))
++		return false;
+ 
+ 	switch (reg_id) {
+ 	case FILT_ROUT_HASH_EN:
+@@ -126,6 +132,8 @@
+ 		return &ipa_regs_v4_11;
+ 	case IPA_VERSION_5_0:
+ 		return &ipa_regs_v5_0;
++	case IPA_VERSION_6_0:
++		return &ipa_regs_v6_0;
+ 	case IPA_VERSION_5_5:
+ 		return &ipa_regs_v5_5;
+ 	default:
+diff --git a/drivers/net/ipa/gsi_reg.c b/drivers/net/ipa/gsi_reg.c
+--- a/drivers/net/ipa/gsi_reg.c
++++ b/drivers/net/ipa/gsi_reg.c
+@@ -109,6 +109,8 @@
+ 	case IPA_VERSION_4_11:
+ 		return &gsi_regs_v4_11;
+ 
++	case IPA_VERSION_6_0:
++		return &gsi_regs_v6_0;
+ 	case IPA_VERSION_5_0:
+ 	case IPA_VERSION_5_5:
+ 		return &gsi_regs_v5_0;
+diff --git a/drivers/net/ipa/ipa_reg.h b/drivers/net/ipa/ipa_reg.h
+--- a/drivers/net/ipa/ipa_reg.h
++++ b/drivers/net/ipa/ipa_reg.h
+@@ -638,6 +638,7 @@
+ extern const struct regs ipa_regs_v4_11;
+ extern const struct regs ipa_regs_v5_0;
+ extern const struct regs ipa_regs_v5_5;
++extern const struct regs ipa_regs_v6_0;
+ 
+ const struct reg *ipa_reg(struct ipa *ipa, enum ipa_reg_id reg_id);
+ 
+diff --git a/drivers/net/ipa/gsi_reg.h b/drivers/net/ipa/gsi_reg.h
+--- a/drivers/net/ipa/gsi_reg.h
++++ b/drivers/net/ipa/gsi_reg.h
+@@ -356,6 +356,7 @@
+ extern const struct regs gsi_regs_v4_9;
+ extern const struct regs gsi_regs_v4_11;
+ extern const struct regs gsi_regs_v5_0;
++extern const struct regs gsi_regs_v6_0;
+ 
+ /**
+  * gsi_reg() - Return the structure describing a GSI register
+diff --git a/drivers/net/ipa/ipa_data.h b/drivers/net/ipa/ipa_data.h
+--- a/drivers/net/ipa/ipa_data.h
++++ b/drivers/net/ipa/ipa_data.h
+@@ -251,5 +251,6 @@
+ extern const struct ipa_data ipa_data_v4_11;
+ extern const struct ipa_data ipa_data_v5_0;
+ extern const struct ipa_data ipa_data_v5_5;
++extern const struct ipa_data ipa_data_v6_0;
+ 
+ #endif /* _IPA_DATA_H_ */
+diff --git a/drivers/net/ipa/ipa_main.c b/drivers/net/ipa/ipa_main.c
+--- a/drivers/net/ipa/ipa_main.c
++++ b/drivers/net/ipa/ipa_main.c
+@@ -681,6 +681,7 @@
+ 		.compatible	= "qcom,sm8550-ipa",
+ 		.data		= &ipa_data_v5_5,
+ 	},
++	{ .compatible = "qcom,sdx75-ipa", .data = &ipa_data_v6_0 },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, ipa_match);
+@@ -708,7 +709,7 @@
+ 	BUILD_BUG_ON(!GSI_EVT_RING_COUNT_MAX);
+ 
+ 	/* GSI hardware design limits */
+-	BUILD_BUG_ON(GSI_CHANNEL_COUNT_MAX > 32);
++	BUILD_BUG_ON(GSI_CHANNEL_COUNT_MAX > 64);
+ 	BUILD_BUG_ON(GSI_EVT_RING_COUNT_MAX > 31);
+ 
+ 	/* The number of TREs in a transaction is limited by the channel's
+@@ -809,6 +810,12 @@
+ 		dev_err(dev, "matched hardware not supported\n");
+ 		return -ENODEV;
+ 	}
++
++	/* Fail before power, DMA or MMIO until v6 command ABI, resource
++	 * policy and modem shared-memory ownership are verified.
++	 */
++	if (data->version == IPA_VERSION_6_0)
++		return dev_err_probe(dev, -EOPNOTSUPP, "SDX75 IPA validation pending\n");
+ 
+ 	if (!data->modem_route_count) {
+ 		dev_err(dev, "modem_route_count cannot be zero\n");
+diff --git a/drivers/net/ipa/gsi.h b/drivers/net/ipa/gsi.h
+--- a/drivers/net/ipa/gsi.h
++++ b/drivers/net/ipa/gsi.h
+@@ -14,7 +14,7 @@
+ #include "ipa_version.h"
+ 
+ /* Maximum number of channels and event rings supported by the driver */
+-#define GSI_CHANNEL_COUNT_MAX	28
++#define GSI_CHANNEL_COUNT_MAX	41
+ #define GSI_EVT_RING_COUNT_MAX	28
+ 
+ /* Maximum TLV FIFO size for a channel; 64 here is arbitrary (and high) */
+diff --git a/drivers/net/ipa/gsi.c b/drivers/net/ipa/gsi.c
+--- a/drivers/net/ipa/gsi.c
++++ b/drivers/net/ipa/gsi.c
+@@ -248,33 +248,36 @@
+  * enabled when we issue a channel command.  Only the channel being
+  * operated on has this interrupt enabled.
+  */
++static u32 gsi_ch_banks(struct gsi *gsi)
++{
++	return gsi->version == IPA_VERSION_6_0 ? 2 : 1;
++}
++
++static void gsi_ch_mask(struct gsi *gsi, u32 id, bool enable)
++{
++	const struct reg *mask = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_MSK);
++	const struct reg *clr = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_CLR);
++	u32 bank;
++
++	for (bank = 0; bank < gsi_ch_banks(gsi); bank++) {
++		u32 val = enable && bank == id / 32 ? BIT(id % 32) : 0;
++
++		if (enable)
++			iowrite32(~0U, gsi->virt + reg_n_offset(clr, bank));
++		iowrite32(val, gsi->virt + reg_n_offset(mask, bank));
++	}
++}
++
+ static void gsi_irq_ch_ctrl_enable(struct gsi *gsi, u32 channel_id)
+ {
+-	u32 val = BIT(channel_id);
+-	const struct reg *reg;
+-
+-	/* There's a small chance that a previous command completed
+-	 * after the interrupt was disabled, so make sure we have no
+-	 * pending interrupts before we enable them.
+-	 */
+-	reg = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_CLR);
+-	iowrite32(~0, gsi->virt + reg_offset(reg));
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_MSK);
+-	iowrite32(val, gsi->virt + reg_offset(reg));
+-
++	gsi_ch_mask(gsi, channel_id, true);
+ 	gsi_irq_type_enable(gsi, GSI_CH_CTRL);
+ }
+ 
+-/* Disable channel control interrupts */
+ static void gsi_irq_ch_ctrl_disable(struct gsi *gsi)
+ {
+-	const struct reg *reg;
+-
+ 	gsi_irq_type_disable(gsi, GSI_CH_CTRL);
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_MSK);
+-	iowrite32(0, gsi->virt + reg_offset(reg));
++	gsi_ch_mask(gsi, 0, false);
+ }
+ 
+ static void gsi_irq_ieob_enable_one(struct gsi *gsi, u32 evt_ring_id)
+@@ -1132,22 +1135,24 @@
+ /* Channel control interrupt handler */
+ static void gsi_isr_chan_ctrl(struct gsi *gsi)
+ {
+-	const struct reg *reg;
+-	u32 channel_mask;
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_CH_IRQ);
+-	channel_mask = ioread32(gsi->virt + reg_offset(reg));
+-
+-	reg = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_CLR);
+-	iowrite32(channel_mask, gsi->virt + reg_offset(reg));
+-
+-	while (channel_mask) {
+-		u32 channel_id = __ffs(channel_mask);
+-
+-		channel_mask ^= BIT(channel_id);
+-
++	const struct reg *st = gsi_reg(gsi, CNTXT_SRC_CH_IRQ);
++	const struct reg *clr = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_CLR);
++	const struct reg *msk = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_MSK);
++	bool done = false;
++	u32 bank;
++
++	for (bank = 0; bank < gsi_ch_banks(gsi); bank++) {
++		u32 bits = ioread32(gsi->virt + reg_n_offset(st, bank));
++
++		if (!bits)
++			continue;
++		if (gsi->version != IPA_VERSION_6_0 ||
++		    (bits & ioread32(gsi->virt + reg_n_offset(msk, bank))))
++			done = true;
++		iowrite32(bits, gsi->virt + reg_n_offset(clr, bank));
++	}
++	if (done)
+ 		complete(&gsi->completion);
+-	}
+ }
+ 
+ /* Event ring control interrupt handler */
+@@ -1972,6 +1977,20 @@
+ 	/* Disable all interrupt types */
+ 	gsi_irq_type_update(gsi, 0);
+ 
++	/* Event IDs remain below 28. Mask the unused upper bank too. */
++	if (gsi->version == IPA_VERSION_6_0) {
++		static const enum gsi_reg_id upper[] = {
++			CNTXT_SRC_CH_IRQ_MSK, CNTXT_SRC_EV_CH_IRQ_MSK,
++			CNTXT_SRC_IEOB_IRQ_MSK, INTER_EE_SRC_CH_IRQ_MSK,
++			INTER_EE_SRC_EV_CH_IRQ_MSK,
++		};
++		u32 i;
++
++		for (i = 0; i < ARRAY_SIZE(upper); i++) {
++			reg = gsi_reg(gsi, upper[i]);
++			iowrite32(0, gsi->virt + reg_n_offset(reg, 1));
++		}
++	}
+ 	/* Clear all type-specific interrupt masks */
+ 	reg = gsi_reg(gsi, CNTXT_SRC_CH_IRQ_MSK);
+ 	iowrite32(0, gsi->virt + reg_offset(reg));
+@@ -2019,7 +2038,7 @@
+ 
+ 	if (gsi->version < IPA_VERSION_3_5_1) {
+ 		/* No HW_PARAM_2 register prior to IPA v3.5.1, assume the max */
+-		gsi->channel_count = GSI_CHANNEL_COUNT_MAX;
++		gsi->channel_count = 28; /* Legacy single-bank limit */
+ 		gsi->evt_ring_count = GSI_EVT_RING_COUNT_MAX;
+ 
+ 		return 0;
+@@ -2033,6 +2052,8 @@
+ 		dev_err(dev, "GSI reports zero channels supported\n");
+ 		return -EINVAL;
+ 	}
++	if (gsi->version < IPA_VERSION_6_0 && count > 28)
++		count = 28;
+ 	if (count > GSI_CHANNEL_COUNT_MAX) {
+ 		dev_warn(dev, "limiting to %u channels; hardware supports %u\n",
+ 			 GSI_CHANNEL_COUNT_MAX, count);
+@@ -2155,7 +2176,8 @@
+ 	struct device *dev = gsi->dev;
+ 
+ 	/* Make sure channel ids are in the range driver supports */
+-	if (channel_id >= GSI_CHANNEL_COUNT_MAX) {
++	if (channel_id >= GSI_CHANNEL_COUNT_MAX ||
++	    (gsi->version < IPA_VERSION_6_0 && channel_id >= 28)) {
+ 		dev_err(dev, "bad channel id %u; must be less than %u\n",
+ 			channel_id, GSI_CHANNEL_COUNT_MAX);
+ 		return false;
+@@ -2315,6 +2337,10 @@
+ 
+ 		/* Mark modem channels to be allocated (hardware workaround) */
+ 		if (data[i].ee_id == GSI_EE_MODEM) {
++			if (modem_alloc && data[i].channel_id >= 32) {
++				ret = -EINVAL;
++				goto err_unwind;
++			}
+ 			if (modem_alloc)
+ 				gsi->modem_channel_bitmap |=
+ 						BIT(data[i].channel_id);
+@@ -2332,11 +2358,12 @@
+ 	while (i--) {
+ 		if (ipa_gsi_endpoint_data_empty(&data[i]))
+ 			continue;
+-		if (modem_alloc && data[i].ee_id == GSI_EE_MODEM) {
+-			gsi->modem_channel_bitmap &= ~BIT(data[i].channel_id);
++		if (data[i].ee_id == GSI_EE_MODEM) {
++			if (modem_alloc)
++				gsi->modem_channel_bitmap &= ~BIT(data[i].channel_id);
+ 			continue;
+ 		}
+-		gsi_channel_exit_one(&gsi->channel[data->channel_id]);
++		gsi_channel_exit_one(&gsi->channel[data[i].channel_id]);
+ 	}
+ 
+ 	return ret;
+diff --git a/drivers/net/ipa/ipa_endpoint.h b/drivers/net/ipa/ipa_endpoint.h
+--- a/drivers/net/ipa/ipa_endpoint.h
++++ b/drivers/net/ipa/ipa_endpoint.h
+@@ -38,7 +38,7 @@
+ 	IPA_ENDPOINT_COUNT,	/* Number of names (not an index) */
+ };
+ 
+-#define IPA_ENDPOINT_MAX		36	/* Max supported by driver */
++#define IPA_ENDPOINT_MAX		50	/* Max supported by driver */
+ 
+ /**
+  * struct ipa_endpoint_tx - Endpoint configuration for TX endpoints
+diff --git a/drivers/net/ipa/ipa_endpoint.c b/drivers/net/ipa/ipa_endpoint.c
+--- a/drivers/net/ipa/ipa_endpoint.c
++++ b/drivers/net/ipa/ipa_endpoint.c
+@@ -2028,7 +2028,7 @@
+ 	rx_base = reg_decode(reg, PROD_LOWEST, val);
+ 
+ 	limit = rx_base + rx_count;
+-	if (limit > IPA_ENDPOINT_MAX) {
++	if (tx_count > rx_base || limit > IPA_ENDPOINT_MAX) {
+ 		dev_err(dev, "too many endpoints, %u > %u\n",
+ 			limit, IPA_ENDPOINT_MAX);
+ 		return -EINVAL;
+@@ -2141,13 +2141,13 @@
+ 		      const struct ipa_gsi_endpoint_data *data)
+ {
+ 	enum ipa_endpoint_name name;
+-	u32 filtered;
++	u64 filtered;
+ 
+ 	BUILD_BUG_ON(!IPA_REPLENISH_BATCH);
+ 
+ 	/* Number of endpoints is one more than the maximum ID */
+ 	ipa->endpoint_count = ipa_endpoint_max(ipa, count, data) + 1;
+-	if (!ipa->endpoint_count)
++	if (!ipa->endpoint_count || ipa->endpoint_count > IPA_ENDPOINT_MAX)
+ 		return -EINVAL;
+ 
+ 	/* Initialize endpoint state bitmaps */
+@@ -2171,7 +2171,7 @@
+ 		ipa_endpoint_init_one(ipa, name, data);
+ 
+ 		if (data->endpoint.filter_support)
+-			filtered |= BIT(data->endpoint_id);
++			filtered |= BIT_ULL(data->endpoint_id);
+ 		if (data->ee_id == GSI_EE_MODEM && data->toward_ipa)
+ 			ipa->modem_tx_count++;
+ 	}
+diff --git a/drivers/net/ipa/ipa_qmi.c b/drivers/net/ipa/ipa_qmi.c
+--- a/drivers/net/ipa/ipa_qmi.c
++++ b/drivers/net/ipa/ipa_qmi.c
+@@ -253,7 +253,19 @@
+ 				   struct sockaddr_qrtr *sq,
+ 				   struct qmi_txn *txn, const void *decoded)
+ {
+-	txn->result = 0;	/* IPA_QMI_INIT_DRIVER request was successful */
++	const struct ipa_init_modem_driver_rsp *rsp = decoded;
++	struct ipa_qmi *iq = container_of(qmi, struct ipa_qmi, client_handle);
++	struct ipa *ipa = container_of(iq, struct ipa, qmi);
++
++	txn->result = 0;
++	if (ipa->version == IPA_VERSION_6_0) {
++		if (rsp->rsp.result != QMI_RESULT_SUCCESS_V01) {
++			txn->result = -EREMOTEIO;
++		} else if (rsp->filter_start_id_valid) {
++			ipa->v6_filter_start = rsp->filter_start_id;
++			ipa->v6_filter_valid = true;
++		}
++	}
+ 	complete(&txn->completion);
+ }
+ 
+@@ -263,37 +275,44 @@
+ 		.type		= QMI_RESPONSE,
+ 		.msg_id		= IPA_QMI_INIT_DRIVER,
+ 		.ei		= ipa_init_modem_driver_rsp_ei,
+-		.decoded_size	= IPA_QMI_INIT_DRIVER_RSP_SZ,
++		.decoded_size	= sizeof(struct ipa_init_modem_driver_rsp),
+ 		.fn		= ipa_client_init_driver,
+ 	},
+ 	{ },
+ };
+ 
+-/* Return a pointer to an init modem driver request structure, which contains
+- * configuration parameters for the modem.  The modem may be started multiple
+- * times, but generally these parameters don't change so we can reuse the
+- * request structure once it's initialized.  The only exception is the
+- * skip_uc_load field, which will be set only after the microcontroller has
+- * reported it has completed its initialization.
+- */
+-static const struct ipa_init_modem_driver_req *
+-init_modem_driver_req(struct ipa_qmi *ipa_qmi)
+-{
+-	struct ipa *ipa = container_of(ipa_qmi, struct ipa, qmi);
++/* Rebuild for each handshake, including SSR and negotiated filter ID. */
++static int init_modem_driver_req(struct ipa *ipa,
++				 struct ipa_init_modem_driver_req *out)
++{
++	struct ipa_init_modem_driver_req req = { };
+ 	u32 modem_route_count = ipa->modem_route_count;
+-	static struct ipa_init_modem_driver_req req;
+ 	const struct ipa_mem *mem;
+ 
+-	/* The microcontroller is initialized on the first boot */
+ 	req.skip_uc_load_valid = 1;
+ 	req.skip_uc_load = ipa->uc_loaded ? 1 : 0;
+-
+-	/* We only have to initialize most of it once */
+-	if (req.platform_type_valid)
+-		return &req;
++	if (ipa->version == IPA_VERSION_6_0) {
++		mem = ipa_mem_find(ipa, IPA_MEM_STATS_FILTER_ROUTE);
++		if (!mem || mem->size < 64 * 16 || !ipa->smem_item_addr)
++			return -EINVAL;
++		req.skip_uc_load_valid = ipa->uc_loaded;
++		req.filter_stats_valid = 1;
++		req.filter_stats.start = mem->offset;
++		req.filter_stats.size = 64 * 16;
++		req.filter_stats.first = 1;
++		req.filter_stats.last = 64;
++		req.smem_valid = 1;
++		req.smem.size = 0xb000;
++		req.per_stats_valid = 1;
++		req.per_stats.start = ipa->smem_item_addr;
++		req.per_stats.size = 2048;
++		req.filter_start_id_valid = 1;
++		req.filter_start_id = ipa->v6_filter_valid ? ipa->v6_filter_start : 0x300;
++	}
+ 
+ 	req.platform_type_valid = 1;
+-	req.platform_type = IPA_QMI_PLATFORM_TYPE_MSM_ANDROID;
++	req.platform_type = ipa->version == IPA_VERSION_6_0 ?
++		IPA_QMI_PLATFORM_TYPE_LE : IPA_QMI_PLATFORM_TYPE_MSM_ANDROID;
+ 
+ 	mem = ipa_mem_find(ipa, IPA_MEM_MODEM_HEADER);
+ 	if (mem->size) {
+@@ -394,14 +413,15 @@
+ 		}
+ 	}
+ 
+-	return &req;
++	*out = req;
++	return 0;
+ }
+ 
+ /* Send an INIT_DRIVER request to the modem, and wait for it to complete. */
+ static void ipa_client_init_driver_work(struct work_struct *work)
+ {
+ 	unsigned long timeout = msecs_to_jiffies(QMI_INIT_DRIVER_TIMEOUT);
+-	const struct ipa_init_modem_driver_req *req;
++	struct ipa_init_modem_driver_req req;
+ 	struct ipa_qmi *ipa_qmi;
+ 	struct qmi_handle *qmi;
+ 	struct qmi_txn txn;
+@@ -422,21 +442,26 @@
+ 	}
+ 
+ 	/* Send the request, and if successful wait for its response */
+-	req = init_modem_driver_req(ipa_qmi);
++	if (init_modem_driver_req(ipa, &req)) {
++		qmi_txn_cancel(&txn);
++		return;
++	}
+ 	ret = qmi_send_request(qmi, &ipa_qmi->modem_sq, &txn,
+ 			       IPA_QMI_INIT_DRIVER, IPA_QMI_INIT_DRIVER_REQ_SZ,
+-			       ipa_init_modem_driver_req_ei, req);
+-	if (ret)
++			       ipa_init_modem_driver_req_ei, &req);
++	if (ret) {
+ 		dev_err(dev, "error %d sending init driver request\n", ret);
+-	else if ((ret = qmi_txn_wait(&txn, timeout)))
++		qmi_txn_cancel(&txn);
++		return;
++	}
++	/* qmi_txn_wait removes the transaction, even on a modem error. */
++	ret = qmi_txn_wait(&txn, timeout);
++	if (ret)
+ 		dev_err(dev, "error %d awaiting init driver response\n", ret);
+ 
+ 	if (!ret) {
+ 		ipa_qmi->modem_ready = true;
+ 		ipa_qmi_ready(ipa_qmi);		/* We might be ready now */
+-	} else {
+-		/* If any error occurs we need to cancel the transaction */
+-		qmi_txn_cancel(&txn);
+ 	}
+ }
+ 
+diff --git a/drivers/net/ipa/ipa_qmi_msg.c b/drivers/net/ipa/ipa_qmi_msg.c
+--- a/drivers/net/ipa/ipa_qmi_msg.c
++++ b/drivers/net/ipa/ipa_qmi_msg.c
+@@ -251,6 +251,38 @@
+ };
+ 
+ /* QMI message structure definition for struct ipa_init_modem_driver_req */
++static const struct qmi_elem_info ipa_v6_stats_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_v6_stats, start),
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_v6_stats, start),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_v6_stats, size),
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_v6_stats, size),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_v6_stats, first),
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_v6_stats, first),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_v6_stats, last),
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_v6_stats, last),
++	},
++	{ .data_type = QMI_EOTI },
++};
++
+ const struct qmi_elem_info ipa_init_modem_driver_req_ei[] = {
+ 	{
+ 		.data_type	= QMI_OPT_FLAG,
+@@ -639,6 +671,65 @@
+ 		.tlv_type	= 0x22,
+ 		.offset		= offsetof(struct ipa_init_modem_driver_req,
+ 					   hw_stats_drop_size),
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_req, filter_stats_valid),
++		.tlv_type = 0x23,
++		.offset = offsetof(struct ipa_init_modem_driver_req, filter_stats_valid),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_req, filter_stats),
++		.tlv_type = 0x23,
++		.offset = offsetof(struct ipa_init_modem_driver_req, filter_stats),
++		.ei_array = ipa_v6_stats_ei,
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_req, smem_valid),
++		.tlv_type = 0x24,
++		.offset = offsetof(struct ipa_init_modem_driver_req, smem_valid),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_req, smem),
++		.tlv_type = 0x24,
++		.offset = offsetof(struct ipa_init_modem_driver_req, smem),
++		.ei_array = ipa_mem_range_ei,
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_req, per_stats_valid),
++		.tlv_type = 0x25,
++		.offset = offsetof(struct ipa_init_modem_driver_req, per_stats_valid),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_req, per_stats),
++		.tlv_type = 0x25,
++		.offset = offsetof(struct ipa_init_modem_driver_req, per_stats),
++		.ei_array = ipa_mem_range_ei,
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_req, filter_start_id_valid),
++		.tlv_type = 0x26,
++		.offset = offsetof(struct ipa_init_modem_driver_req, filter_start_id_valid),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_req, filter_start_id),
++		.tlv_type = 0x26,
++		.offset = offsetof(struct ipa_init_modem_driver_req, filter_start_id),
+ 	},
+ 	{
+ 		.data_type	= QMI_EOTI,
+@@ -719,6 +810,20 @@
+ 					   modem_driver_init_pending),
+ 	},
+ 	{
+-		.data_type	= QMI_EOTI,
+-	},
+-};
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_rsp, filter_start_id_valid),
++		.tlv_type = 0x13,
++		.offset = offsetof(struct ipa_init_modem_driver_rsp, filter_start_id_valid),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof_field(struct ipa_init_modem_driver_rsp, filter_start_id),
++		.tlv_type = 0x13,
++		.offset = offsetof(struct ipa_init_modem_driver_rsp, filter_start_id),
++	},
++	{
++		.data_type	= QMI_EOTI,
++	},
++};
+diff --git a/drivers/net/ipa/ipa_qmi_msg.h b/drivers/net/ipa/ipa_qmi_msg.h
+--- a/drivers/net/ipa/ipa_qmi_msg.h
++++ b/drivers/net/ipa/ipa_qmi_msg.h
+@@ -27,15 +27,15 @@
+  */
+ #define IPA_QMI_INDICATION_REGISTER_REQ_SZ	20	/* -> server handle */
+ #define IPA_QMI_INDICATION_REGISTER_RSP_SZ	7	/* <- server handle */
+-#define IPA_QMI_INIT_DRIVER_REQ_SZ		162	/* client handle -> */
+-#define IPA_QMI_INIT_DRIVER_RSP_SZ		25	/* client handle <- */
++#define IPA_QMI_INIT_DRIVER_REQ_SZ		202	/* client handle -> */
++#define IPA_QMI_INIT_DRIVER_RSP_SZ		30	/* client handle <- */
+ #define IPA_QMI_INIT_COMPLETE_IND_SZ		7	/* <- server handle */
+ #define IPA_QMI_DRIVER_INIT_COMPLETE_REQ_SZ	4	/* -> server handle */
+ #define IPA_QMI_DRIVER_INIT_COMPLETE_RSP_SZ	7	/* <- server handle */
+ 
+ /* Maximum size of messages we expect the AP to receive (max of above) */
+ #define IPA_QMI_SERVER_MAX_RCV_SZ		8
+-#define IPA_QMI_CLIENT_MAX_RCV_SZ		25
++#define IPA_QMI_CLIENT_MAX_RCV_SZ		30
+ 
+ /* Request message for the IPA_QMI_INDICATION_REGISTER request */
+ struct ipa_indication_register_req {
+@@ -122,6 +122,13 @@
+ /* The message for the IPA_QMI_INIT_DRIVER request contains information
+  * from the AP that affects modem initialization.
+  */
++struct ipa_v6_stats {
++	u32 start;
++	u32 size;
++	u8 first;
++	u8 last;
++};
++
+ struct ipa_init_modem_driver_req {
+ 	u8			platform_type_valid;
+ 	u32			platform_type;	/* enum ipa_platform_type */
+@@ -216,6 +223,14 @@
+ 	u32			hw_stats_drop_base_addr;
+ 	u8			hw_stats_drop_size_valid;
+ 	u32			hw_stats_drop_size;
++	u8 filter_stats_valid;
++	struct ipa_v6_stats filter_stats;
++	u8 smem_valid;
++	struct ipa_mem_range smem;
++	u8 per_stats_valid;
++	struct ipa_mem_range per_stats;
++	u8 filter_start_id_valid;
++	u16 filter_start_id;
+ };
+ 
+ /* The response to a IPA_QMI_INIT_DRIVER request begins with a standard
+@@ -245,6 +260,8 @@
+ 	 */
+ 	u8				modem_driver_init_pending_valid;
+ 	u8				modem_driver_init_pending;
++	u8 filter_start_id_valid;
++	u16 filter_start_id;
+ };
+ 
+ /* Message structure definitions defined in "ipa_qmi_msg.c" */
+diff --git a/drivers/net/ipa/ipa_resource.c b/drivers/net/ipa/ipa_resource.c
+--- a/drivers/net/ipa/ipa_resource.c
++++ b/drivers/net/ipa/ipa_resource.c
+@@ -160,6 +160,19 @@
+ }
+ 
+ /* Configure resources; there is no ipa_resource_deconfig() */
++/* In v6 the register index is a group, not a resource type. */
++static void ipa_resource_v6(struct ipa *ipa, const struct ipa_resource *res,
++			    u32 groups, u32 types, const enum ipa_reg_id *ids)
++{
++	u32 g, t;
++
++	for (g = 0; g < groups; g++)
++		for (t = 0; t < types; t += 2)
++			ipa_resource_config_common(ipa, g, ipa_reg(ipa, ids[t / 2]),
++				&res[t].limits[g],
++				t + 1 < types ? &res[t + 1].limits[g] : NULL);
++}
++
+ int ipa_resource_config(struct ipa *ipa, const struct ipa_resource_data *data)
+ {
+ 	u32 i;
+@@ -167,6 +180,20 @@
+ 	if (!ipa_resource_limits_valid(ipa, data))
+ 		return -EINVAL;
+ 
++	if (ipa->version == IPA_VERSION_6_0) {
++		static const enum ipa_reg_id src[] = { SRC_RSRC_GRP_01_RSRC_TYPE,
++			SRC_RSRC_GRP_23_RSRC_TYPE, SRC_RSRC_GRP_45_RSRC_TYPE };
++		static const enum ipa_reg_id dst[] = { DST_RSRC_GRP_01_RSRC_TYPE,
++			DST_RSRC_GRP_23_RSRC_TYPE };
++
++		if (data->resource_src_count != 5 || data->resource_dst_count != 3 ||
++		    data->rsrc_group_src_count != 6 || data->rsrc_group_dst_count != 8)
++			return -EINVAL;
++		ipa_resource_v6(ipa, data->resource_src, 6, 5, src);
++		ipa_resource_v6(ipa, data->resource_dst, 8, 3, dst);
++		return 0;
++	}
++
+ 	for (i = 0; i < data->resource_src_count; i++)
+ 		ipa_resource_config_src(ipa, i, data);
+ 
+diff --git a/drivers/net/ipa/ipa_mem.c b/drivers/net/ipa/ipa_mem.c
+--- a/drivers/net/ipa/ipa_mem.c
++++ b/drivers/net/ipa/ipa_mem.c
+@@ -234,6 +234,9 @@
+ 
+ 	/* Other than modem memory, sizes must be a multiple of 8 */
+ 	size_multiple = mem_id == IPA_MEM_MODEM ? 4 : 8;
++	/* SDX75 reserves 0x7ff bytes for both header tables together. */
++	if (ipa->version == IPA_VERSION_6_0 && mem_id == IPA_MEM_AP_HEADER)
++		size_multiple = 1;
+ 	if (mem->size % size_multiple)
+ 		dev_err(dev, "region %u size not a multiple of %u bytes\n",
+ 			mem_id, size_multiple);
+@@ -322,6 +325,7 @@
+ 	const struct reg *reg;
+ 	dma_addr_t addr;
+ 	u32 mem_size;
++	size_t zero_len = IPA_MEM_MAX;
+ 	void *virt;
+ 	u32 val;
+ 	u32 i;
+@@ -336,8 +340,12 @@
+ 	/* Make sure the end is within the region's mapped space */
+ 	mem_size = 8 * reg_decode(reg, MEM_SIZE, val);
+ 
+-	/* If the sizes don't match, issue a warning */
+-	if (ipa->mem_offset + mem_size < ipa->mem_size) {
++	/* Never extend the usable range beyond the mapped SRAM window. */
++	if (ipa->version == IPA_VERSION_6_0) {
++		if (ipa->mem_offset >= ipa->mem_size)
++			return -ERANGE;
++		ipa->mem_size = min_t(u32, mem_size, ipa->mem_size - ipa->mem_offset);
++	} else if (ipa->mem_offset + mem_size < ipa->mem_size) {
+ 		dev_warn(dev, "limiting IPA memory size to 0x%08x\n",
+ 			 mem_size);
+ 		ipa->mem_size = mem_size;
+@@ -351,12 +359,18 @@
+ 		return -EINVAL;
+ 
+ 	/* Prealloc DMA memory for zeroing regions */
+-	virt = dma_alloc_coherent(dev, IPA_MEM_MAX, &addr, GFP_KERNEL);
++	if (ipa->version == IPA_VERSION_6_0) {
++		mem = ipa_mem_find(ipa, IPA_MEM_AP_PROC_CTX);
++		if (!mem)
++			return -EINVAL;
++		zero_len = max_t(size_t, zero_len, PAGE_ALIGN(mem->size));
++	}
++	virt = dma_alloc_coherent(dev, zero_len, &addr, GFP_KERNEL);
+ 	if (!virt)
+ 		return -ENOMEM;
+ 	ipa->zero_addr = addr;
+ 	ipa->zero_virt = virt;
+-	ipa->zero_size = IPA_MEM_MAX;
++	ipa->zero_size = zero_len;
+ 
+ 	/* For each defined region, write "canary" values in the
+ 	 * space prior to the region's base address if indicated.
+@@ -385,7 +399,7 @@
+ 	return 0;
+ 
+ err_dma_free:
+-	dma_free_coherent(dev, IPA_MEM_MAX, ipa->zero_virt, ipa->zero_addr);
++	dma_free_coherent(dev, zero_len, ipa->zero_virt, ipa->zero_addr);
+ 
+ 	return -EINVAL;
+ }
+@@ -575,6 +589,9 @@
+ 
+ 	/* Align the address down and the size up to a page boundary */
+ 	addr = qcom_smem_virt_to_phys(virt);
++	if (ipa->version == IPA_VERSION_6_0 &&
++	    (!addr || actual != 0xb000 || addr > U32_MAX - 0xafff))
++		return -ERANGE;
+ 	phys = addr & PAGE_MASK;
+ 	size = PAGE_ALIGN(size + addr - phys);
+ 	iova = phys;	/* We just want a direct mapping */
+@@ -585,6 +602,8 @@
+ 		return ret;
+ 
+ 	ipa->smem_iova = iova;
++	if (ipa->version == IPA_VERSION_6_0)
++		ipa->smem_item_addr = addr;
+ 	ipa->smem_size = size;
+ 
+ 	return 0;
+@@ -610,6 +629,7 @@
+ 
+ 	ipa->smem_size = 0;
+ 	ipa->smem_iova = 0;
++	ipa->smem_item_addr = 0;
+ }
+ 
+ /* Perform memory region-related initialization */
+diff --git a/drivers/net/ipa/ipa.h b/drivers/net/ipa/ipa.h
+--- a/drivers/net/ipa/ipa.h
++++ b/drivers/net/ipa/ipa.h
+@@ -104,6 +104,9 @@
+ 	size_t imem_size;
+ 
+ 	unsigned long smem_iova;
++	u32 smem_item_addr; /* Unrounded modem-visible address, not mapping base */
++	u16 v6_filter_start;
++	bool v6_filter_valid;
+ 	size_t smem_size;
+ 
+ 	dma_addr_t zero_addr;
+diff --git a/drivers/net/ipa/reg/ipa_reg-v6.0.c b/drivers/net/ipa/reg/ipa_reg-v6.0.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/net/ipa/reg/ipa_reg-v6.0.c
+@@ -0,0 +1,494 @@
++// SPDX-License-Identifier: GPL-2.0
++
++/* Copyright (C) 2023-2024 Linaro Ltd. */
++
++/* SDX75: offsets are AP-relative; field masks require silicon validation. */
++#include <linux/array_size.h>
++#include <linux/bits.h>
++#include <linux/types.h>
++
++#include "../ipa_reg.h"
++#include "../ipa_version.h"
++
++static const u32 reg_flavor_0_fmask[] = {
++	[MAX_PIPES]					= GENMASK(7, 0),
++	[MAX_CONS_PIPES]				= GENMASK(15, 8),
++	[MAX_PROD_PIPES]				= GENMASK(23, 16),
++	[PROD_LOWEST]					= GENMASK(31, 24),
++};
++
++REG_FIELDS(FLAVOR_0, flavor_0, 0x00000000);
++
++static const u32 reg_comp_cfg_fmask[] = {
++	[RAM_ARB_PRI_CLIENT_SAMP_FIX_DIS]		= BIT(0),
++	[GSI_SNOC_BYPASS_DIS]				= BIT(1),
++	[GEN_QMB_0_SNOC_BYPASS_DIS]			= BIT(2),
++	[GEN_QMB_1_SNOC_BYPASS_DIS]			= BIT(3),
++						/* Bit 4 reserved */
++	[IPA_QMB_SELECT_CONS_EN]			= BIT(5),
++	[IPA_QMB_SELECT_PROD_EN]			= BIT(6),
++	[GSI_MULTI_INORDER_RD_DIS]			= BIT(7),
++	[GSI_MULTI_INORDER_WR_DIS]			= BIT(8),
++	[GEN_QMB_0_MULTI_INORDER_RD_DIS]		= BIT(9),
++	[GEN_QMB_1_MULTI_INORDER_RD_DIS]		= BIT(10),
++	[GEN_QMB_0_MULTI_INORDER_WR_DIS]		= BIT(11),
++	[GEN_QMB_1_MULTI_INORDER_WR_DIS]		= BIT(12),
++	[GEN_QMB_0_SNOC_CNOC_LOOP_PROT_DIS]		= BIT(13),
++	[GSI_SNOC_CNOC_LOOP_PROT_DISABLE]		= BIT(14),
++	[GSI_MULTI_AXI_MASTERS_DIS]			= BIT(15),
++	[IPA_QMB_SELECT_GLOBAL_EN]			= BIT(16),
++						/* Bits 17-18 reserved */
++	[QMB_RAM_RD_CACHE_DISABLE]			= BIT(19),
++	[GENQMB_AOOOWR]					= BIT(20),
++	[IF_OUT_OF_BUF_STOP_RESET_MASK_EN]		= BIT(21),
++	[ATOMIC_FETCHER_ARB_LOCK_DIS]			= GENMASK(27, 22),
++						/* Bits 28-29 reserved */
++	[GEN_QMB_1_DYNAMIC_ASIZE]			= BIT(30),
++	[GEN_QMB_0_DYNAMIC_ASIZE]			= BIT(31),
++};
++
++REG_FIELDS(COMP_CFG, comp_cfg, 0x00000048);
++
++static const u32 reg_clkon_cfg_fmask[] = {
++	[CLKON_RX]					= BIT(0),
++	[CLKON_PROC]					= BIT(1),
++	[TX_WRAPPER]					= BIT(2),
++	[CLKON_MISC]					= BIT(3),
++	[RAM_ARB]					= BIT(4),
++	[FTCH_HPS]					= BIT(5),
++	[FTCH_DPS]					= BIT(6),
++	[CLKON_HPS]					= BIT(7),
++	[CLKON_DPS]					= BIT(8),
++	[RX_HPS_CMDQS]					= BIT(9),
++	[HPS_DPS_CMDQS]					= BIT(10),
++	[DPS_TX_CMDQS]					= BIT(11),
++	[RSRC_MNGR]					= BIT(12),
++	[CTX_HANDLER]					= BIT(13),
++	[ACK_MNGR]					= BIT(14),
++	[D_DCPH]					= BIT(15),
++	[H_DCPH]					= BIT(16),
++						/* Bit 17 reserved */
++	[NTF_TX_CMDQS]					= BIT(18),
++	[CLKON_TX_0]					= BIT(19),
++	[CLKON_TX_1]					= BIT(20),
++	[CLKON_FNR]					= BIT(21),
++	[QSB2AXI_CMDQ_L]				= BIT(22),
++	[AGGR_WRAPPER]					= BIT(23),
++	[RAM_SLAVEWAY]					= BIT(24),
++	[CLKON_QMB]					= BIT(25),
++	[WEIGHT_ARB]					= BIT(26),
++	[GSI_IF]					= BIT(27),
++	[CLKON_GLOBAL]					= BIT(28),
++	[GLOBAL_2X_CLK]					= BIT(29),
++	[DPL_FIFO]					= BIT(30),
++	[DRBIP]						= BIT(31),
++};
++
++REG_FIELDS(CLKON_CFG, clkon_cfg, 0x00000050);
++
++static const u32 reg_route_fmask[] = {
++	[ROUTE_DEF_PIPE]				= GENMASK(7, 0),
++	[ROUTE_FRAG_DEF_PIPE]				= GENMASK(15, 8),
++	[ROUTE_DEF_HDR_OFST]				= GENMASK(25, 16),
++	[ROUTE_DEF_HDR_TABLE]				= BIT(26),
++	[ROUTE_DEF_RETAIN_HDR]				= BIT(27),
++	[ROUTE_DIS]					= BIT(28),
++						/* Bits 29-31 reserved */
++};
++
++REG_FIELDS(ROUTE, route, 0x00000054);
++
++static const u32 reg_shared_mem_size_fmask[] = {
++	[MEM_SIZE]					= GENMASK(15, 0),
++	[MEM_BADDR]					= GENMASK(31, 16),
++};
++
++REG_FIELDS(SHARED_MEM_SIZE, shared_mem_size, 0x0000005c);
++
++static const u32 reg_qsb_max_writes_fmask[] = {
++	[GEN_QMB_0_MAX_WRITES]				= GENMASK(3, 0),
++	[GEN_QMB_1_MAX_WRITES]				= GENMASK(7, 4),
++						/* Bits 8-31 reserved */
++};
++
++REG_FIELDS(QSB_MAX_WRITES, qsb_max_writes, 0x00000070);
++
++static const u32 reg_qsb_max_reads_fmask[] = {
++	[GEN_QMB_0_MAX_READS]				= GENMASK(3, 0),
++	[GEN_QMB_1_MAX_READS]				= GENMASK(7, 4),
++						/* Bits 8-15 reserved */
++	[GEN_QMB_0_MAX_READS_BEATS]			= GENMASK(23, 16),
++	[GEN_QMB_1_MAX_READS_BEATS]			= GENMASK(31, 24),
++};
++
++REG_FIELDS(QSB_MAX_READS, qsb_max_reads, 0x00000074);
++
++/* Valid bits defined by ipa->available */
++
++REG_STRIDE(STATE_AGGR_ACTIVE, state_aggr_active, 0x00000120, 0x0004);
++
++static const u32 reg_filt_rout_cache_flush_fmask[] = {
++	[ROUTER_CACHE]					= BIT(0),
++						/* Bits 1-3 reserved */
++	[FILTER_CACHE]					= BIT(4),
++						/* Bits 5-31 reserved */
++};
++
++REG_FIELDS(FILT_ROUT_CACHE_FLUSH, filt_rout_cache_flush, 0x00000404);
++
++static const u32 reg_local_pkt_proc_cntxt_fmask[] = {
++	[IPA_BASE_ADDR]					= GENMASK(17, 0),
++						/* Bits 18-31 reserved */
++};
++
++/* Offset must be a multiple of 8 */
++REG_FIELDS(LOCAL_PKT_PROC_CNTXT, local_pkt_proc_cntxt, 0x00000478);
++
++static const u32 reg_ipa_tx_cfg_fmask[] = {
++						/* Bits 0-1 reserved */
++	[PREFETCH_ALMOST_EMPTY_SIZE_TX0]		= GENMASK(5, 2),
++	[DMAW_SCND_OUTSD_PRED_THRESHOLD]		= GENMASK(9, 6),
++	[DMAW_SCND_OUTSD_PRED_EN]			= BIT(10),
++	[DMAW_MAX_BEATS_256_DIS]			= BIT(11),
++	[PA_MASK_EN]					= BIT(12),
++	[PREFETCH_ALMOST_EMPTY_SIZE_TX1]		= GENMASK(16, 13),
++	[DUAL_TX_ENABLE]				= BIT(17),
++	[SSPND_PA_NO_START_STATE]			= BIT(18),
++						/* Bit 19 reserved */
++	[HOLB_STICKY_DROP_EN]				= BIT(20),
++						/* Bits 21-31 reserved */
++};
++
++REG_FIELDS(IPA_TX_CFG, ipa_tx_cfg, 0x00000488);
++
++static const u32 reg_idle_indication_cfg_fmask[] = {
++	[ENTER_IDLE_DEBOUNCE_THRESH]			= GENMASK(15, 0),
++	[CONST_NON_IDLE_ENABLE]				= BIT(16),
++						/* Bits 17-31 reserved */
++};
++
++REG_FIELDS(IDLE_INDICATION_CFG, idle_indication_cfg, 0x000004a8);
++
++static const u32 reg_qtime_timestamp_cfg_fmask[] = {
++						/* Bits 0-7 reserved */
++	[TAG_TIMESTAMP_LSB]				= GENMASK(12, 8),
++						/* Bits 13-15 reserved */
++	[NAT_TIMESTAMP_LSB]				= GENMASK(20, 16),
++						/* Bits 21-31 reserved */
++};
++
++REG_FIELDS(QTIME_TIMESTAMP_CFG, qtime_timestamp_cfg, 0x000004ac);
++
++static const u32 reg_timers_xo_clk_div_cfg_fmask[] = {
++	[DIV_VALUE]					= GENMASK(8, 0),
++						/* Bits 9-30 reserved */
++	[DIV_ENABLE]					= BIT(31),
++};
++
++REG_FIELDS(TIMERS_XO_CLK_DIV_CFG, timers_xo_clk_div_cfg, 0x000004b0);
++
++static const u32 reg_timers_pulse_gran_cfg_fmask[] = {
++	[PULSE_GRAN_0]					= GENMASK(2, 0),
++	[PULSE_GRAN_1]					= GENMASK(5, 3),
++	[PULSE_GRAN_2]					= GENMASK(8, 6),
++	[PULSE_GRAN_3]					= GENMASK(11, 9),
++						/* Bits 12-31 reserved */
++};
++
++REG_FIELDS(TIMERS_PULSE_GRAN_CFG, timers_pulse_gran_cfg, 0x000004b4);
++
++static const u32 reg_src_rsrc_grp_01_rsrc_type_fmask[] = {
++	[X_MIN_LIM] = GENMASK(7, 0),
++	[X_MAX_LIM] = GENMASK(15, 8),
++	[Y_MIN_LIM] = GENMASK(23, 16),
++	[Y_MAX_LIM] = GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(SRC_RSRC_GRP_01_RSRC_TYPE, src_rsrc_grp_01_rsrc_type, 0x00000500, 0x0020);
++
++static const u32 reg_src_rsrc_grp_23_rsrc_type_fmask[] = {
++	[X_MIN_LIM] = GENMASK(7, 0),
++	[X_MAX_LIM] = GENMASK(15, 8),
++	[Y_MIN_LIM] = GENMASK(23, 16),
++	[Y_MAX_LIM] = GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(SRC_RSRC_GRP_23_RSRC_TYPE, src_rsrc_grp_23_rsrc_type, 0x00000504, 0x0020);
++
++static const u32 reg_src_rsrc_grp_45_rsrc_type_fmask[] = {
++	[X_MIN_LIM] = GENMASK(7, 0),
++	[X_MAX_LIM] = GENMASK(15, 8),
++	[Y_MIN_LIM] = GENMASK(23, 16),
++	[Y_MAX_LIM] = GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(SRC_RSRC_GRP_45_RSRC_TYPE, src_rsrc_grp_45_rsrc_type, 0x00000508, 0x0020);
++
++
++
++static const u32 reg_dst_rsrc_grp_01_rsrc_type_fmask[] = {
++	[X_MIN_LIM] = GENMASK(7, 0),
++	[X_MAX_LIM] = GENMASK(15, 8),
++	[Y_MIN_LIM] = GENMASK(23, 16),
++	[Y_MAX_LIM] = GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(DST_RSRC_GRP_01_RSRC_TYPE, dst_rsrc_grp_01_rsrc_type, 0x00000600, 0x0010);
++
++static const u32 reg_dst_rsrc_grp_23_rsrc_type_fmask[] = {
++	[X_MIN_LIM] = GENMASK(7, 0),
++	[X_MAX_LIM] = GENMASK(15, 8),
++	[Y_MIN_LIM] = GENMASK(23, 16),
++	[Y_MAX_LIM] = GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(DST_RSRC_GRP_23_RSRC_TYPE, dst_rsrc_grp_23_rsrc_type, 0x00000604, 0x0010);
++
++
++
++
++
++/* Valid bits defined by ipa->available */
++
++REG_STRIDE(AGGR_FORCE_CLOSE, aggr_force_close, 0x000006b0, 0x0004);
++
++static const u32 reg_endp_init_cfg_fmask[] = {
++	[FRAG_OFFLOAD_EN]				= BIT(0),
++	[CS_OFFLOAD_EN]					= GENMASK(2, 1),
++	[CS_METADATA_HDR_OFFSET]			= GENMASK(6, 3),
++						/* Bit 7 reserved */
++	[CS_GEN_QMB_MASTER_SEL]				= BIT(8),
++	[PIPE_REPLICATE_EN]				= BIT(9),
++						/* Bits 10-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_CFG, endp_init_cfg, 0x00001008, 0x0100);
++
++static const u32 reg_endp_init_nat_fmask[] = {
++	[NAT_EN]					= GENMASK(1, 0),
++						/* Bits 2-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_NAT, endp_init_nat, 0x0000100c, 0x0100);
++
++static const u32 reg_endp_init_hdr_fmask[] = {
++	[HDR_LEN]					= GENMASK(5, 0),
++	[HDR_OFST_METADATA_VALID]			= BIT(6),
++	[HDR_OFST_METADATA]				= GENMASK(12, 7),
++	[HDR_ADDITIONAL_CONST_LEN]			= GENMASK(18, 13),
++	[HDR_OFST_PKT_SIZE_VALID]			= BIT(19),
++	[HDR_OFST_PKT_SIZE]				= GENMASK(25, 20),
++						/* Bit 26 reserved */
++	[HDR_LEN_INC_DEAGG_HDR]				= BIT(27),
++	[HDR_LEN_MSB]					= GENMASK(29, 28),
++	[HDR_OFST_METADATA_MSB]				= GENMASK(31, 30),
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_HDR, endp_init_hdr, 0x00001010, 0x0100);
++
++static const u32 reg_endp_init_hdr_ext_fmask[] = {
++	[HDR_ENDIANNESS]				= BIT(0),
++	[HDR_TOTAL_LEN_OR_PAD_VALID]			= BIT(1),
++	[HDR_TOTAL_LEN_OR_PAD]				= BIT(2),
++	[HDR_PAYLOAD_LEN_INC_PADDING]			= BIT(3),
++	[HDR_TOTAL_LEN_OR_PAD_OFFSET]			= GENMASK(9, 4),
++	[HDR_PAD_TO_ALIGNMENT]				= GENMASK(13, 10),
++						/* Bits 14-15 reserved */
++	[HDR_TOTAL_LEN_OR_PAD_OFFSET_MSB]		= GENMASK(17, 16),
++	[HDR_OFST_PKT_SIZE_MSB]				= GENMASK(19, 18),
++	[HDR_ADDITIONAL_CONST_LEN_MSB]			= GENMASK(21, 20),
++	[HDR_BYTES_TO_REMOVE_VALID]			= BIT(22),
++						/* Bit 23 reserved */
++	[HDR_BYTES_TO_REMOVE]				= GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_HDR_EXT, endp_init_hdr_ext, 0x00001014, 0x0100);
++
++REG_STRIDE(ENDP_INIT_HDR_METADATA_MASK, endp_init_hdr_metadata_mask, 0x00001018, 0x0100);
++
++static const u32 reg_endp_init_mode_fmask[] = {
++	[ENDP_MODE]					= GENMASK(2, 0),
++	[DCPH_ENABLE]					= BIT(3),
++	[DEST_PIPE_INDEX]				= GENMASK(11, 4),
++	[BYTE_THRESHOLD]				= GENMASK(27, 12),
++						/* Bit 28 reserved */
++	[PAD_EN]					= BIT(29),
++	[DRBIP_ACL_ENABLE]				= BIT(30),
++						/* Bit 31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_MODE, endp_init_mode, 0x00001020, 0x0100);
++
++static const u32 reg_endp_init_aggr_fmask[] = {
++	[AGGR_EN]					= GENMASK(1, 0),
++	[AGGR_TYPE]					= GENMASK(4, 2),
++	[BYTE_LIMIT]					= GENMASK(10, 5),
++						/* Bit 11 reserved */
++	[TIME_LIMIT]					= GENMASK(16, 12),
++	[PKT_LIMIT]					= GENMASK(22, 17),
++	[SW_EOF_ACTIVE]					= BIT(23),
++	[FORCE_CLOSE]					= BIT(24),
++						/* Bit 25 reserved */
++	[HARD_BYTE_LIMIT_EN]				= BIT(26),
++	[AGGR_GRAN_SEL]					= BIT(27),
++	[AGGR_COAL_L2]					= BIT(28),
++						/* Bits 27-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_AGGR, endp_init_aggr, 0x00001024, 0x0100);
++
++static const u32 reg_endp_init_hol_block_en_fmask[] = {
++	[HOL_BLOCK_EN]					= BIT(0),
++						/* Bits 1-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_HOL_BLOCK_EN, endp_init_hol_block_en, 0x0000102c, 0x0100);
++
++static const u32 reg_endp_init_hol_block_timer_fmask[] = {
++	[TIMER_LIMIT]					= GENMASK(4, 0),
++						/* Bits 5-7 reserved */
++	[TIMER_GRAN_SEL]				= GENMASK(9, 8),
++						/* Bits 10-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_HOL_BLOCK_TIMER, endp_init_hol_block_timer, 0x00001030, 0x0100);
++
++static const u32 reg_endp_init_deaggr_fmask[] = {
++	[DEAGGR_HDR_LEN]				= GENMASK(5, 0),
++	[SYSPIPE_ERR_DETECTION]				= BIT(6),
++	[PACKET_OFFSET_VALID]				= BIT(7),
++	[PACKET_OFFSET_LOCATION]			= GENMASK(13, 8),
++	[IGNORE_MIN_PKT_ERR]				= BIT(14),
++						/* Bit 15 reserved */
++	[MAX_PACKET_LEN]				= GENMASK(31, 16),
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_DEAGGR, endp_init_deaggr, 0x00001034, 0x0100);
++
++static const u32 reg_endp_init_rsrc_grp_fmask[] = {
++	[ENDP_RSRC_GRP]					= GENMASK(2, 0),
++						/* Bits 3-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_RSRC_GRP, endp_init_rsrc_grp, 0x00001038, 0x0100);
++
++static const u32 reg_endp_init_seq_fmask[] = {
++	[SEQ_TYPE]					= GENMASK(7, 0),
++						/* Bits 8-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_INIT_SEQ, endp_init_seq, 0x0000103c, 0x0100);
++
++static const u32 reg_endp_status_fmask[] = {
++	[STATUS_EN]					= BIT(0),
++	[STATUS_ENDP]					= GENMASK(8, 1),
++	[STATUS_PKT_SUPPRESS]				= BIT(9),
++						/* Bits 10-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_STATUS, endp_status, 0x00001040, 0x0100);
++
++static const u32 reg_endp_filter_cache_cfg_fmask[] = {
++	[CACHE_MSK_SRC_ID]				= BIT(0),
++	[CACHE_MSK_SRC_IP]				= BIT(1),
++	[CACHE_MSK_DST_IP]				= BIT(2),
++	[CACHE_MSK_SRC_PORT]				= BIT(3),
++	[CACHE_MSK_DST_PORT]				= BIT(4),
++	[CACHE_MSK_PROTOCOL]				= BIT(5),
++	[CACHE_MSK_METADATA]				= BIT(6),
++						/* Bits 7-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_FILTER_CACHE_CFG, endp_filter_cache_cfg, 0x0000105c, 0x0100);
++
++static const u32 reg_endp_router_cache_cfg_fmask[] = {
++	[CACHE_MSK_SRC_ID]				= BIT(0),
++	[CACHE_MSK_SRC_IP]				= BIT(1),
++	[CACHE_MSK_DST_IP]				= BIT(2),
++	[CACHE_MSK_SRC_PORT]				= BIT(3),
++	[CACHE_MSK_DST_PORT]				= BIT(4),
++	[CACHE_MSK_PROTOCOL]				= BIT(5),
++	[CACHE_MSK_METADATA]				= BIT(6),
++						/* Bits 7-31 reserved */
++};
++
++REG_STRIDE_FIELDS(ENDP_ROUTER_CACHE_CFG, endp_router_cache_cfg, 0x00001060, 0x0100);
++
++/* Valid bits defined by enum ipa_irq_id; only used for GSI_EE_AP */
++REG(IPA_IRQ_STTS, ipa_irq_stts, 0x00018008);
++
++/* Valid bits defined by enum ipa_irq_id; only used for GSI_EE_AP */
++REG(IPA_IRQ_EN, ipa_irq_en, 0x0001800c);
++
++/* Valid bits defined by enum ipa_irq_id; only used for GSI_EE_AP */
++REG(IPA_IRQ_CLR, ipa_irq_clr, 0x00018010);
++
++static const u32 reg_ipa_irq_uc_fmask[] = {
++	[UC_INTR]					= BIT(0),
++						/* Bits 1-31 reserved */
++};
++
++REG_FIELDS(IPA_IRQ_UC, ipa_irq_uc, 0x0001801c);
++
++/* Valid bits defined by ipa->available */
++
++REG_STRIDE(IRQ_SUSPEND_INFO, irq_suspend_info, 0x00018030, 0x0004);
++
++/* Valid bits defined by ipa->available */
++
++REG_STRIDE(IRQ_SUSPEND_EN, irq_suspend_en, 0x00018050, 0x0004);
++
++/* Valid bits defined by ipa->available */
++
++REG_STRIDE(IRQ_SUSPEND_CLR, irq_suspend_clr, 0x00018070, 0x0004);
++
++static const struct reg *reg_array[] = {
++	[COMP_CFG]			= &reg_comp_cfg,
++	[CLKON_CFG]			= &reg_clkon_cfg,
++	[ROUTE]				= &reg_route,
++	[SHARED_MEM_SIZE]		= &reg_shared_mem_size,
++	[QSB_MAX_WRITES]		= &reg_qsb_max_writes,
++	[QSB_MAX_READS]			= &reg_qsb_max_reads,
++	[FILT_ROUT_CACHE_FLUSH]		= &reg_filt_rout_cache_flush,
++	[STATE_AGGR_ACTIVE]		= &reg_state_aggr_active,
++	[LOCAL_PKT_PROC_CNTXT]		= &reg_local_pkt_proc_cntxt,
++	[AGGR_FORCE_CLOSE]		= &reg_aggr_force_close,
++	[IPA_TX_CFG]			= &reg_ipa_tx_cfg,
++	[FLAVOR_0]			= &reg_flavor_0,
++	[IDLE_INDICATION_CFG]		= &reg_idle_indication_cfg,
++	[QTIME_TIMESTAMP_CFG]		= &reg_qtime_timestamp_cfg,
++	[TIMERS_XO_CLK_DIV_CFG]		= &reg_timers_xo_clk_div_cfg,
++	[TIMERS_PULSE_GRAN_CFG]		= &reg_timers_pulse_gran_cfg,
++	[SRC_RSRC_GRP_01_RSRC_TYPE]	= &reg_src_rsrc_grp_01_rsrc_type,
++	[SRC_RSRC_GRP_23_RSRC_TYPE]	= &reg_src_rsrc_grp_23_rsrc_type,
++	[SRC_RSRC_GRP_45_RSRC_TYPE]	= &reg_src_rsrc_grp_45_rsrc_type,
++	[DST_RSRC_GRP_01_RSRC_TYPE]	= &reg_dst_rsrc_grp_01_rsrc_type,
++	[DST_RSRC_GRP_23_RSRC_TYPE]	= &reg_dst_rsrc_grp_23_rsrc_type,
++	[ENDP_INIT_CFG]			= &reg_endp_init_cfg,
++	[ENDP_INIT_NAT]			= &reg_endp_init_nat,
++	[ENDP_INIT_HDR]			= &reg_endp_init_hdr,
++	[ENDP_INIT_HDR_EXT]		= &reg_endp_init_hdr_ext,
++	[ENDP_INIT_HDR_METADATA_MASK]	= &reg_endp_init_hdr_metadata_mask,
++	[ENDP_INIT_MODE]		= &reg_endp_init_mode,
++	[ENDP_INIT_AGGR]		= &reg_endp_init_aggr,
++	[ENDP_INIT_HOL_BLOCK_EN]	= &reg_endp_init_hol_block_en,
++	[ENDP_INIT_HOL_BLOCK_TIMER]	= &reg_endp_init_hol_block_timer,
++	[ENDP_INIT_DEAGGR]		= &reg_endp_init_deaggr,
++	[ENDP_INIT_RSRC_GRP]		= &reg_endp_init_rsrc_grp,
++	[ENDP_INIT_SEQ]			= &reg_endp_init_seq,
++	[ENDP_STATUS]			= &reg_endp_status,
++	[ENDP_FILTER_CACHE_CFG]		= &reg_endp_filter_cache_cfg,
++	[ENDP_ROUTER_CACHE_CFG]		= &reg_endp_router_cache_cfg,
++	[IPA_IRQ_STTS]			= &reg_ipa_irq_stts,
++	[IPA_IRQ_EN]			= &reg_ipa_irq_en,
++	[IPA_IRQ_CLR]			= &reg_ipa_irq_clr,
++	[IPA_IRQ_UC]			= &reg_ipa_irq_uc,
++	[IRQ_SUSPEND_INFO]		= &reg_irq_suspend_info,
++	[IRQ_SUSPEND_EN]		= &reg_irq_suspend_en,
++	[IRQ_SUSPEND_CLR]		= &reg_irq_suspend_clr,
++};
++
++const struct regs ipa_regs_v6_0 = {
++	.reg_count	= ARRAY_SIZE(reg_array),
++	.reg		= reg_array,
++};
+diff --git a/drivers/net/ipa/reg/gsi_reg-v6.0.c b/drivers/net/ipa/reg/gsi_reg-v6.0.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/net/ipa/reg/gsi_reg-v6.0.c
+@@ -0,0 +1,292 @@
++// SPDX-License-Identifier: GPL-2.0
++
++/* Copyright (C) 2023-2024 Linaro Ltd. */
++
++/* SDX75: offsets are AP-relative; field masks require silicon validation. */
++#include <linux/array_size.h>
++#include <linux/bits.h>
++#include <linux/types.h>
++
++#include "../gsi_reg.h"
++#include "../ipa_version.h"
++#include "../reg.h"
++
++REG_STRIDE(INTER_EE_SRC_CH_IRQ_MSK, inter_ee_src_ch_irq_msk, 0x0000c01c, 0x0018);
++
++REG_STRIDE(INTER_EE_SRC_EV_CH_IRQ_MSK, inter_ee_src_ev_ch_irq_msk, 0x0000c028, 0x0018);
++
++static const u32 reg_ch_c_cntxt_0_fmask[] = {
++	[CHTYPE_PROTOCOL]				= GENMASK(6, 0),
++	[CHTYPE_DIR]					= BIT(7),
++	[CH_EE]						= GENMASK(11, 8),
++	[CHID]						= GENMASK(19, 12),
++	[CHSTATE]					= GENMASK(23, 20),
++	[ELEMENT_SIZE]					= GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(CH_C_CNTXT_0, ch_c_cntxt_0, 0x00014000, 0x0080);
++
++static const u32 reg_ch_c_cntxt_1_fmask[] = {
++	[CH_R_LENGTH]					= GENMASK(23, 0),
++	[CH_ERINDEX]					= GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(CH_C_CNTXT_1, ch_c_cntxt_1, 0x00014004, 0x0080);
++
++REG_STRIDE(CH_C_CNTXT_2, ch_c_cntxt_2, 0x00014008, 0x0080);
++
++REG_STRIDE(CH_C_CNTXT_3, ch_c_cntxt_3, 0x0001400c, 0x0080);
++
++static const u32 reg_ch_c_qos_fmask[] = {
++	[WRR_WEIGHT]					= GENMASK(3, 0),
++						/* Bits 4-7 reserved */
++	[MAX_PREFETCH]					= BIT(8),
++	[USE_DB_ENG]					= BIT(9),
++	[PREFETCH_MODE]					= GENMASK(13, 10),
++						/* Bits 14-15 reserved */
++	[EMPTY_LVL_THRSHOLD]				= GENMASK(23, 16),
++	[DB_IN_BYTES]					= BIT(24),
++	[LOW_LATENCY_EN]				= BIT(25),
++						/* Bits 26-31 reserved */
++};
++
++REG_STRIDE_FIELDS(CH_C_QOS, ch_c_qos, 0x00014048, 0x0080);
++
++REG_STRIDE(CH_C_SCRATCH_0, ch_c_scratch_0, 0x0001404c, 0x0080);
++
++REG_STRIDE(CH_C_SCRATCH_1, ch_c_scratch_1, 0x00014050, 0x0080);
++
++REG_STRIDE(CH_C_SCRATCH_2, ch_c_scratch_2, 0x00014054, 0x0080);
++
++REG_STRIDE(CH_C_SCRATCH_3, ch_c_scratch_3, 0x00014058, 0x0080);
++
++static const u32 reg_ev_ch_e_cntxt_0_fmask[] = {
++	[EV_CHTYPE]					= GENMASK(6, 0),
++	[EV_INTYPE]					= BIT(7),
++	[EV_EVCHID]					= GENMASK(15, 8),
++	[EV_EE]						= GENMASK(19, 16),
++	[EV_CHSTATE]					= GENMASK(23, 20),
++	[EV_ELEMENT_SIZE]				= GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(EV_CH_E_CNTXT_0, ev_ch_e_cntxt_0, 0x0001c000, 0x0080);
++
++static const u32 reg_ev_ch_e_cntxt_1_fmask[] = {
++	[R_LENGTH]					= GENMASK(23, 0),
++};
++
++REG_STRIDE_FIELDS(EV_CH_E_CNTXT_1, ev_ch_e_cntxt_1, 0x0001c004, 0x0080);
++
++REG_STRIDE(EV_CH_E_CNTXT_2, ev_ch_e_cntxt_2, 0x0001c008, 0x0080);
++
++REG_STRIDE(EV_CH_E_CNTXT_3, ev_ch_e_cntxt_3, 0x0001c00c, 0x0080);
++
++REG_STRIDE(EV_CH_E_CNTXT_4, ev_ch_e_cntxt_4, 0x0001c010, 0x0080);
++
++static const u32 reg_ev_ch_e_cntxt_8_fmask[] = {
++	[EV_MODT]					= GENMASK(15, 0),
++	[EV_MODC]					= GENMASK(23, 16),
++	[EV_MOD_CNT]					= GENMASK(31, 24),
++};
++
++REG_STRIDE_FIELDS(EV_CH_E_CNTXT_8, ev_ch_e_cntxt_8, 0x0001c020, 0x0080);
++
++REG_STRIDE(EV_CH_E_CNTXT_9, ev_ch_e_cntxt_9, 0x0001c024, 0x0080);
++
++REG_STRIDE(EV_CH_E_CNTXT_10, ev_ch_e_cntxt_10, 0x0001c028, 0x0080);
++
++REG_STRIDE(EV_CH_E_CNTXT_11, ev_ch_e_cntxt_11, 0x0001c02c, 0x0080);
++
++REG_STRIDE(EV_CH_E_CNTXT_12, ev_ch_e_cntxt_12, 0x0001c030, 0x0080);
++
++REG_STRIDE(EV_CH_E_CNTXT_13, ev_ch_e_cntxt_13, 0x0001c034, 0x0080);
++
++REG_STRIDE(EV_CH_E_SCRATCH_0, ev_ch_e_scratch_0, 0x0001c048, 0x0080);
++
++REG_STRIDE(EV_CH_E_SCRATCH_1, ev_ch_e_scratch_1, 0x0001c04c, 0x0080);
++
++REG_STRIDE(CH_C_DOORBELL_0, ch_c_doorbell_0, 0x00024000, 0x0008);
++
++REG_STRIDE(EV_CH_E_DOORBELL_0, ev_ch_e_doorbell_0, 0x00024800, 0x0008);
++
++static const u32 reg_gsi_status_fmask[] = {
++	[ENABLED]					= BIT(0),
++						/* Bits 1-31 reserved */
++};
++
++REG_FIELDS(GSI_STATUS, gsi_status, 0x00025000);
++
++static const u32 reg_ch_cmd_fmask[] = {
++	[CH_CHID]					= GENMASK(7, 0),
++						/* Bits 8-23 reserved */
++	[CH_OPCODE]					= GENMASK(31, 24),
++};
++
++REG_FIELDS(CH_CMD, ch_cmd, 0x00025008);
++
++static const u32 reg_ev_ch_cmd_fmask[] = {
++	[EV_CHID]					= GENMASK(7, 0),
++						/* Bits 8-23 reserved */
++	[EV_OPCODE]					= GENMASK(31, 24),
++};
++
++REG_FIELDS(EV_CH_CMD, ev_ch_cmd, 0x00025010);
++
++static const u32 reg_generic_cmd_fmask[] = {
++	[GENERIC_OPCODE]				= GENMASK(4, 0),
++	[GENERIC_CHID]					= GENMASK(12, 5),
++	[GENERIC_EE]					= GENMASK(16, 13),
++						/* Bits 17-23 reserved */
++	[GENERIC_PARAMS]				= GENMASK(31, 24),
++};
++
++REG_FIELDS(GENERIC_CMD, generic_cmd, 0x00025018);
++
++static const u32 reg_hw_param_2_fmask[] = {
++	[NUM_CH_PER_EE]					= GENMASK(7, 0),
++	[IRAM_SIZE]					= GENMASK(12, 8),
++	[GSI_CH_PEND_TRANSLATE]				= BIT(13),
++	[GSI_CH_FULL_LOGIC]				= BIT(14),
++	[GSI_USE_SDMA]					= BIT(15),
++	[GSI_SDMA_N_INT]				= GENMASK(18, 16),
++	[GSI_SDMA_MAX_BURST]				= GENMASK(26, 19),
++	[GSI_SDMA_N_IOVEC]				= GENMASK(29, 27),
++	[GSI_USE_RD_WR_ENG]				= BIT(30),
++	[GSI_USE_INTER_EE]				= BIT(31),
++};
++
++REG_FIELDS(HW_PARAM_2, hw_param_2, 0x00025040);
++
++static const u32 reg_hw_param_4_fmask[] = {
++	[EV_PER_EE]					= GENMASK(7, 0),
++	[IRAM_PROTOCOL_COUNT]				= GENMASK(15, 8),
++						/* Bits 16-31 reserved */
++};
++
++REG_FIELDS(HW_PARAM_4, hw_param_4, 0x00025050);
++
++REG(CNTXT_TYPE_IRQ, cntxt_type_irq, 0x00025080);
++
++REG(CNTXT_TYPE_IRQ_MSK, cntxt_type_irq_msk, 0x00025088);
++
++REG_STRIDE(CNTXT_SRC_CH_IRQ, cntxt_src_ch_irq, 0x00025090, 0x0024);
++
++REG_STRIDE(CNTXT_SRC_CH_IRQ_MSK, cntxt_src_ch_irq_msk, 0x00025094, 0x0024);
++
++REG_STRIDE(CNTXT_SRC_CH_IRQ_CLR, cntxt_src_ch_irq_clr, 0x00025098, 0x0024);
++
++REG_STRIDE(CNTXT_SRC_EV_CH_IRQ, cntxt_src_ev_ch_irq, 0x0002509c, 0x0024);
++
++REG_STRIDE(CNTXT_SRC_EV_CH_IRQ_MSK, cntxt_src_ev_ch_irq_msk, 0x000250a0, 0x0024);
++
++REG_STRIDE(CNTXT_SRC_EV_CH_IRQ_CLR, cntxt_src_ev_ch_irq_clr, 0x000250a4, 0x0024);
++
++REG_STRIDE(CNTXT_SRC_IEOB_IRQ, cntxt_src_ieob_irq, 0x000250a8, 0x0024);
++
++REG_STRIDE(CNTXT_SRC_IEOB_IRQ_MSK, cntxt_src_ieob_irq_msk, 0x000250ac, 0x0024);
++
++REG_STRIDE(CNTXT_SRC_IEOB_IRQ_CLR, cntxt_src_ieob_irq_clr, 0x000250b0, 0x0024);
++
++REG(CNTXT_GLOB_IRQ_STTS, cntxt_glob_irq_stts, 0x00025200);
++
++REG(CNTXT_GLOB_IRQ_EN, cntxt_glob_irq_en, 0x00025204);
++
++REG(CNTXT_GLOB_IRQ_CLR, cntxt_glob_irq_clr, 0x00025208);
++
++REG(CNTXT_GSI_IRQ_STTS, cntxt_gsi_irq_stts, 0x0002520c);
++
++REG(CNTXT_GSI_IRQ_EN, cntxt_gsi_irq_en, 0x00025210);
++
++REG(CNTXT_GSI_IRQ_CLR, cntxt_gsi_irq_clr, 0x00025214);
++
++static const u32 reg_cntxt_intset_fmask[] = {
++	[INTYPE]					= BIT(0)
++						/* Bits 1-31 reserved */
++};
++
++REG_FIELDS(CNTXT_INTSET, cntxt_intset, 0x00025220);
++
++static const u32 reg_error_log_fmask[] = {
++	[ERR_ARG3]					= GENMASK(3, 0),
++	[ERR_ARG2]					= GENMASK(7, 4),
++	[ERR_ARG1]					= GENMASK(11, 8),
++	[ERR_CODE]					= GENMASK(15, 12),
++						/* Bits 16-18 reserved */
++	[ERR_VIRT_IDX]					= GENMASK(23, 19),
++	[ERR_TYPE]					= GENMASK(27, 24),
++	[ERR_EE]					= GENMASK(31, 28),
++};
++
++REG_FIELDS(ERROR_LOG, error_log, 0x00025240);
++
++REG(ERROR_LOG_CLR, error_log_clr, 0x00025244);
++
++static const u32 reg_cntxt_scratch_0_fmask[] = {
++	[INTER_EE_RESULT]				= GENMASK(2, 0),
++						/* Bits 3-4 reserved */
++	[GENERIC_EE_RESULT]				= GENMASK(7, 5),
++						/* Bits 8-31 reserved */
++};
++
++REG_FIELDS(CNTXT_SCRATCH_0, cntxt_scratch_0, 0x00025400);
++
++static const struct reg *reg_array[] = {
++	[INTER_EE_SRC_CH_IRQ_MSK]	= &reg_inter_ee_src_ch_irq_msk,
++	[INTER_EE_SRC_EV_CH_IRQ_MSK]	= &reg_inter_ee_src_ev_ch_irq_msk,
++	[CH_C_CNTXT_0]			= &reg_ch_c_cntxt_0,
++	[CH_C_CNTXT_1]			= &reg_ch_c_cntxt_1,
++	[CH_C_CNTXT_2]			= &reg_ch_c_cntxt_2,
++	[CH_C_CNTXT_3]			= &reg_ch_c_cntxt_3,
++	[CH_C_QOS]			= &reg_ch_c_qos,
++	[CH_C_SCRATCH_0]		= &reg_ch_c_scratch_0,
++	[CH_C_SCRATCH_1]		= &reg_ch_c_scratch_1,
++	[CH_C_SCRATCH_2]		= &reg_ch_c_scratch_2,
++	[CH_C_SCRATCH_3]		= &reg_ch_c_scratch_3,
++	[EV_CH_E_CNTXT_0]		= &reg_ev_ch_e_cntxt_0,
++	[EV_CH_E_CNTXT_1]		= &reg_ev_ch_e_cntxt_1,
++	[EV_CH_E_CNTXT_2]		= &reg_ev_ch_e_cntxt_2,
++	[EV_CH_E_CNTXT_3]		= &reg_ev_ch_e_cntxt_3,
++	[EV_CH_E_CNTXT_4]		= &reg_ev_ch_e_cntxt_4,
++	[EV_CH_E_CNTXT_8]		= &reg_ev_ch_e_cntxt_8,
++	[EV_CH_E_CNTXT_9]		= &reg_ev_ch_e_cntxt_9,
++	[EV_CH_E_CNTXT_10]		= &reg_ev_ch_e_cntxt_10,
++	[EV_CH_E_CNTXT_11]		= &reg_ev_ch_e_cntxt_11,
++	[EV_CH_E_CNTXT_12]		= &reg_ev_ch_e_cntxt_12,
++	[EV_CH_E_CNTXT_13]		= &reg_ev_ch_e_cntxt_13,
++	[EV_CH_E_SCRATCH_0]		= &reg_ev_ch_e_scratch_0,
++	[EV_CH_E_SCRATCH_1]		= &reg_ev_ch_e_scratch_1,
++	[CH_C_DOORBELL_0]		= &reg_ch_c_doorbell_0,
++	[EV_CH_E_DOORBELL_0]		= &reg_ev_ch_e_doorbell_0,
++	[GSI_STATUS]			= &reg_gsi_status,
++	[CH_CMD]			= &reg_ch_cmd,
++	[EV_CH_CMD]			= &reg_ev_ch_cmd,
++	[GENERIC_CMD]			= &reg_generic_cmd,
++	[HW_PARAM_2]			= &reg_hw_param_2,
++	[HW_PARAM_4]			= &reg_hw_param_4,
++	[CNTXT_TYPE_IRQ]		= &reg_cntxt_type_irq,
++	[CNTXT_TYPE_IRQ_MSK]		= &reg_cntxt_type_irq_msk,
++	[CNTXT_SRC_CH_IRQ]		= &reg_cntxt_src_ch_irq,
++	[CNTXT_SRC_CH_IRQ_MSK]		= &reg_cntxt_src_ch_irq_msk,
++	[CNTXT_SRC_CH_IRQ_CLR]		= &reg_cntxt_src_ch_irq_clr,
++	[CNTXT_SRC_EV_CH_IRQ]		= &reg_cntxt_src_ev_ch_irq,
++	[CNTXT_SRC_EV_CH_IRQ_MSK]	= &reg_cntxt_src_ev_ch_irq_msk,
++	[CNTXT_SRC_EV_CH_IRQ_CLR]	= &reg_cntxt_src_ev_ch_irq_clr,
++	[CNTXT_SRC_IEOB_IRQ]		= &reg_cntxt_src_ieob_irq,
++	[CNTXT_SRC_IEOB_IRQ_MSK]	= &reg_cntxt_src_ieob_irq_msk,
++	[CNTXT_SRC_IEOB_IRQ_CLR]	= &reg_cntxt_src_ieob_irq_clr,
++	[CNTXT_GLOB_IRQ_STTS]		= &reg_cntxt_glob_irq_stts,
++	[CNTXT_GLOB_IRQ_EN]		= &reg_cntxt_glob_irq_en,
++	[CNTXT_GLOB_IRQ_CLR]		= &reg_cntxt_glob_irq_clr,
++	[CNTXT_GSI_IRQ_STTS]		= &reg_cntxt_gsi_irq_stts,
++	[CNTXT_GSI_IRQ_EN]		= &reg_cntxt_gsi_irq_en,
++	[CNTXT_GSI_IRQ_CLR]		= &reg_cntxt_gsi_irq_clr,
++	[CNTXT_INTSET]			= &reg_cntxt_intset,
++	[ERROR_LOG]			= &reg_error_log,
++	[ERROR_LOG_CLR]			= &reg_error_log_clr,
++	[CNTXT_SCRATCH_0]		= &reg_cntxt_scratch_0,
++};
++
++const struct regs gsi_regs_v6_0 = {
++	.reg_count	= ARRAY_SIZE(reg_array),
++	.reg		= reg_array,
++};
+diff --git a/drivers/net/ipa/data/ipa_data-v6.0.c b/drivers/net/ipa/data/ipa_data-v6.0.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/net/ipa/data/ipa_data-v6.0.c
+@@ -0,0 +1,295 @@
++// SPDX-License-Identifier: GPL-2.0
++
++/* Copyright (C) 2023-2024 Linaro Ltd. */
++
++#include <linux/array_size.h>
++#include <linux/log2.h>
++
++#include "../ipa_data.h"
++#include "../ipa_endpoint.h"
++#include "../ipa_mem.h"
++#include "../ipa_version.h"
++/* Experimental MBB profile. QMAP framing, ring sizing and bandwidth
++ * votes are provisional; the probe guard deliberately stays in place. */
++static const struct ipa_qsb_data ipa_qsb_data[] = {
++	{ .max_writes = 12, .max_reads = 0, .max_reads_beats = 120 },
++};
++static const struct ipa_gsi_endpoint_data ipa_gsi_endpoint_data[] = {
++	[IPA_ENDPOINT_AP_COMMAND_TX] = {
++		.ee_id		= GSI_EE_AP,
++		.channel_id	= 12,
++		.endpoint_id	= 19,
++		.toward_ipa	= true,
++		.channel = {
++			.tre_count	= 256,
++			.event_count	= 256,
++			.tlv_count	= 20,
++		},
++		.endpoint = {
++			.config = {
++				.resource_group	= 0,
++				.dma_mode	= true,
++				.dma_endpoint	= IPA_ENDPOINT_AP_LAN_RX,
++				.tx = {
++					.seq_type = IPA_SEQ_DMA,
++				},
++			},
++		},
++	},
++	[IPA_ENDPOINT_AP_LAN_RX] = {
++		.ee_id		= GSI_EE_AP,
++		.channel_id	= 34,
++		.endpoint_id	= 46,
++		.toward_ipa	= false,
++		.channel = {
++			.tre_count	= 256,
++			.event_count	= 256,
++			.tlv_count	= 9,
++		},
++		.endpoint = {
++			.config = {
++				.resource_group	= 0,
++				.aggregation	= true,
++				.status_enable	= true,
++				.rx = {
++					.buffer_size	= 8192,
++					.pad_align	= ilog2(sizeof(u32)),
++					.aggr_time_limit = 500,
++				},
++			},
++		},
++	},
++	[IPA_ENDPOINT_AP_MODEM_TX] = {
++		.ee_id		= GSI_EE_AP,
++		.channel_id	= 11,
++		.endpoint_id	= 2,
++		.toward_ipa	= true,
++		.channel = {
++			.tre_count	= 512,
++			.event_count	= 512,
++			.tlv_count	= 25,
++		},
++		.endpoint = {
++			.filter_support	= true,
++			.config = {
++				.resource_group	= 0,
++				.checksum       = true,
++				.qmap		= true,
++				.status_enable	= true,
++				.tx = {
++					.seq_type = IPA_SEQ_2_PASS_SKIP_LAST_UC,
++					.status_endpoint =
++						IPA_ENDPOINT_MODEM_AP_RX,
++				},
++			},
++		},
++	},
++	[IPA_ENDPOINT_AP_MODEM_RX] = {
++		.ee_id		= GSI_EE_AP,
++		.channel_id	= 1,
++		.endpoint_id	= 30,
++		.toward_ipa	= false,
++		.channel = {
++			.tre_count	= 256,
++			.event_count	= 256,
++			.tlv_count	= 9,
++		},
++		.endpoint = {
++			.config = {
++				.resource_group	= 1,
++				.checksum       = true,
++				.qmap		= true,
++				.aggregation	= true,
++				.rx = {
++					.buffer_size	= 8192,
++					.aggr_time_limit = 500,
++					.aggr_close_eof	= true,
++				},
++			},
++		},
++	},
++	[IPA_ENDPOINT_MODEM_AP_TX] = {
++		.ee_id		= GSI_EE_MODEM,
++		.channel_id	= 0,
++		.endpoint_id	= 17,
++		.toward_ipa	= true,
++		.endpoint = {
++			.filter_support	= true,
++		},
++	},
++	[IPA_ENDPOINT_MODEM_AP_RX] = {
++		.ee_id		= GSI_EE_MODEM,
++		.channel_id	= 8,
++		.endpoint_id	= 27,
++		.toward_ipa	= false,
++	},
++	[IPA_ENDPOINT_MODEM_DL_NLO_TX] = {
++		.ee_id		= GSI_EE_MODEM,
++		.channel_id	= 2,
++		.endpoint_id	= 20,
++		.toward_ipa	= true,
++		.endpoint = {
++			.filter_support	= true,
++		},
++	},
++
++};
++
++static const struct ipa_resource ipa_resource_src[] = {
++	{ .limits = {
++		{ .min = 3, .max = 13 },
++		{ .min = 4, .max = 14 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 2, .max = 63 },
++		{ .min = 1, .max = 1 },
++	} },
++	{ .limits = {
++		{ .min = 9, .max = 9 },
++		{ .min = 12, .max = 12 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 10, .max = 10 },
++		{ .min = 1, .max = 1 },
++	} },
++	{ .limits = {
++		{ .min = 9, .max = 9 },
++		{ .min = 24, .max = 24 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 20, .max = 20 },
++		{ .min = 1, .max = 1 },
++	} },
++	{ .limits = {
++		{ .min = 0, .max = 63 },
++		{ .min = 0, .max = 63 },
++		{ .min = 0, .max = 63 },
++		{ .min = 0, .max = 63 },
++		{ .min = 1, .max = 63 },
++		{ .min = 0, .max = 63 },
++	} },
++	{ .limits = {
++		{ .min = 22, .max = 22 },
++		{ .min = 16, .max = 16 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 16, .max = 16 },
++		{ .min = 1, .max = 1 },
++	} },
++};
++
++static const struct ipa_resource ipa_resource_dst[] = {
++	{ .limits = {
++		{ .min = 6, .max = 6 },
++		{ .min = 5, .max = 5 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 37, .max = 37 },
++		{ .min = 27, .max = 27 },
++	} },
++	{ .limits = {
++		{ .min = 0, .max = 3 },
++		{ .min = 0, .max = 3 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++	} },
++	{ .limits = {
++		{ .min = 0, .max = 63 },
++		{ .min = 0, .max = 63 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++		{ .min = 0, .max = 0 },
++	} },
++};
++/* Resource configuration data for an SoC having IPA v6.0 */
++static const struct ipa_resource_data ipa_resource_data = {
++	.rsrc_group_dst_count	= 8,
++	.rsrc_group_src_count	= 6,
++	.resource_src_count	= ARRAY_SIZE(ipa_resource_src),
++	.resource_src		= ipa_resource_src,
++	.resource_dst_count	= ARRAY_SIZE(ipa_resource_dst),
++	.resource_dst		= ipa_resource_dst,
++};
++
++/* IPA-resident memory region data for an SoC having IPA v6.0 */
++static const struct ipa_mem ipa_mem_local_data[] = {
++	{ .id = IPA_MEM_UC_EVENT_RING, .offset = 0x0, .size = 0x1000 },
++	{ .id = IPA_MEM_UC_SHARED, .offset = 0x1000, .size = 0x80 },
++	{ .id = IPA_MEM_UC_INFO, .offset = 0x1080, .size = 0x200 },
++	{ .id = IPA_MEM_V4_FILTER_HASHED, .offset = 0x1288, .size = 0xc0 },
++	{ .id = IPA_MEM_V4_FILTER, .offset = 0x1350, .size = 0xc0 },
++	{ .id = IPA_MEM_V6_FILTER_HASHED, .offset = 0x1418, .size = 0xc0 },
++	{ .id = IPA_MEM_V6_FILTER, .offset = 0x14e0, .size = 0xc0 },
++	{ .id = IPA_MEM_V4_ROUTE_HASHED, .offset = 0x15a8, .size = 0xf8 },
++	{ .id = IPA_MEM_V4_ROUTE, .offset = 0x16a8, .size = 0xf8 },
++	{ .id = IPA_MEM_V6_ROUTE_HASHED, .offset = 0x17a8, .size = 0xf8 },
++	{ .id = IPA_MEM_V6_ROUTE, .offset = 0x18a8, .size = 0xf8 },
++	{ .id = IPA_MEM_PDN_CONFIG, .offset = 0x19a8, .size = 0x100 },
++	{ .id = IPA_MEM_MODEM_HEADER, .offset = 0x1aa8, .size = 0x240 },
++	{ .id = IPA_MEM_AP_HEADER, .offset = 0x1ce8, .size = 0x5bf },
++	{ .id = IPA_MEM_MODEM_PROC_CTX, .offset = 0x3600, .size = 0xb20 },
++	{ .id = IPA_MEM_AP_PROC_CTX, .offset = 0x4120, .size = 0x22c0 },
++	{ .id = IPA_MEM_STATS_QUOTA_MODEM, .offset = 0x63e8, .size = 0x60 },
++	{ .id = IPA_MEM_STATS_QUOTA_AP, .offset = 0x6448, .size = 0x60 },
++	{ .id = IPA_MEM_STATS_TETHERING, .offset = 0x6538, .size = 0x7b0 },
++	{ .id = IPA_MEM_STATS_FILTER_ROUTE, .offset = 0x6ce8, .size = 0x2658 },
++	{ .id = IPA_MEM_STATS_DROP, .offset = 0x9340, .size = 0x48 },
++	{ .id = IPA_MEM_MODEM, .offset = 0x9398, .size = 0xd48 },
++	{ .id = IPA_MEM_NAT_TABLE, .offset = 0xa0e0, .size = 0x8700 },
++	{ .id = IPA_MEM_AP_V4_FILTER, .offset = 0x127e8, .size = 0x300 },
++	{ .id = IPA_MEM_AP_V6_FILTER, .offset = 0x12ae8, .size = 0x300 },
++};
++
++/* Memory configuration data for an SoC having IPA v6.0 */
++static const struct ipa_mem_data ipa_mem_data = {
++	.local_count	= ARRAY_SIZE(ipa_mem_local_data),
++	.local		= ipa_mem_local_data,
++	.imem_addr	= 0x14688000,
++	.imem_size	= 0x00002000,
++	.smem_id	= 497,
++	.smem_size	= 0x0000b000,
++};
++
++/* Interconnect rates are in 1000 byte/second units */
++static const struct ipa_interconnect_data ipa_interconnect_data[] = {
++	{
++		.name			= "memory",
++		.peak_bandwidth		= 1900000,	/* 1.9 GBps */
++		.average_bandwidth	= 600000,	/* 600 MBps */
++	},
++	/* Average rate is unused for the next interconnect */
++	{
++		.name			= "config",
++		.peak_bandwidth		= 76800,	/* 76.8 MBps */
++		.average_bandwidth	= 0,		/* unused */
++	},
++};
++
++/* Clock and interconnect configuration data for an SoC having IPA v6.0 */
++static const struct ipa_power_data ipa_power_data = {
++	.core_clock_rate	= 120 * 1000 * 1000,	/* Hz */
++	.interconnect_count	= ARRAY_SIZE(ipa_interconnect_data),
++	.interconnect_data	= ipa_interconnect_data,
++};
++
++/* Configuration data for an SoC having IPA v6.0. */
++const struct ipa_data ipa_data_v6_0 = {
++	.version		= IPA_VERSION_6_0,
++	.qsb_count		= ARRAY_SIZE(ipa_qsb_data),
++	.qsb_data		= ipa_qsb_data,
++	.modem_route_count	= 16, /* Inclusive modem indices 0..15 */
++	.endpoint_count		= ARRAY_SIZE(ipa_gsi_endpoint_data),
++	.endpoint_data		= ipa_gsi_endpoint_data,
++	.resource_data		= &ipa_resource_data,
++	.mem_data		= &ipa_mem_data,
++	.power_data		= &ipa_power_data,
++};

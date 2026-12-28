@@ -1,0 +1,346 @@
+diff --git a/drivers/net/ipa/ipa_reg.h b/drivers/net/ipa/ipa_reg.h
+--- a/drivers/net/ipa/ipa_reg.h
++++ b/drivers/net/ipa/ipa_reg.h
+@@ -383,12 +383,13 @@
+ /* ENDP_INIT_MODE register */
+ enum ipa_reg_endp_init_mode_field_id {
+ 	ENDP_MODE,
+-	DCPH_ENABLE,					/* IPA v4.5+ */
++	DCPH_ENABLE,					/* IPA v4.5 to v5.5 */
+ 	DEST_PIPE_INDEX,
+ 	BYTE_THRESHOLD,
+ 	PIPE_REPLICATION_EN,				/* Not IPA v5.5+ */
+ 	PAD_EN,
+ 	HDR_FTCH_DISABLE,				/* IPA v4.5+ */
++	BEARER_CTX_ENABLE_V6,				/* v6 mode bit 3 */
+ 	DRBIP_ACL_ENABLE,				/* IPA v4.9+ */
+ };
+ 
+diff --git a/drivers/net/ipa/ipa_main.c b/drivers/net/ipa/ipa_main.c
+--- a/drivers/net/ipa/ipa_main.c
++++ b/drivers/net/ipa/ipa_main.c
+@@ -894,6 +894,16 @@
+ 	if (WARN_ON(ret < 0))
+ 		goto err_power_put;
+ 
++	/* An XBL hand-off must not fall through to AP firmware loading. */
++	if (ipa->version == IPA_VERSION_6_0) {
++		ret = loader == IPA_LOADER_SKIP ? gsi_xbl_check(&ipa->gsi) : -EINVAL;
++		if (ret) {
++			dev_err(dev, "XBL GSI preflight failed: %d\n", ret);
++			pm_runtime_put_sync_suspend(dev);
++			goto err_smp2p_exit;
++		}
++	}
++
+ 	ret = ipa_config(ipa, data);
+ 	if (ret)
+ 		goto err_power_put;
+@@ -927,6 +937,7 @@
+ 	ipa_deconfig(ipa);
+ err_power_put:
+ 	pm_runtime_put_noidle(dev);
++err_smp2p_exit:
+ 	ipa_smp2p_exit(ipa);
+ err_table_exit:
+ 	ipa_table_exit(ipa);
+diff --git a/drivers/net/ipa/gsi.h b/drivers/net/ipa/gsi.h
+--- a/drivers/net/ipa/gsi.h
++++ b/drivers/net/ipa/gsi.h
+@@ -156,6 +156,9 @@
+ 	struct net_device *dummy_dev;	/* needed for NAPI */
+ };
+ 
++/* Read-only preflight for a powered, XBL-initialized SDX75. */
++int gsi_xbl_check(struct gsi *gsi);
++
+ /**
+  * gsi_setup() - Set up the GSI subsystem
+  * @gsi:	Address of GSI structure embedded in an IPA structure
+diff --git a/drivers/net/ipa/gsi.c b/drivers/net/ipa/gsi.c
+--- a/drivers/net/ipa/gsi.c
++++ b/drivers/net/ipa/gsi.c
+@@ -1710,11 +1710,18 @@
+  * initializes the map so all events supported by the hardware are available,
+  * then precludes any reserved events from being allocated.
+  */
+-static u64 gsi_event_bitmap_init(u32 evt_ring_max)
+-{
++static u64 gsi_event_bitmap_init(enum ipa_version version)
++{
++	u32 evt_ring_max = version == IPA_VERSION_6_0 ? GSI_EVT_RING_COUNT_MAX : 28;
+ 	u64 event_bitmap = ~GENMASK_ULL(evt_ring_max - 1, 0);
+ 
+-	event_bitmap |= GENMASK_ULL(GSI_MHI_EVENT_ID_END, GSI_MHI_EVENT_ID_START);
++	/* Avoid both the board MHI range (9..15) and legacy 10..16
++	 * until the runtime MHI mode is known. Keep older chips unchanged.
++	 */
++	if (version == IPA_VERSION_6_0)
++		event_bitmap |= GENMASK_ULL(16, 9);
++	else
++		event_bitmap |= GENMASK_ULL(GSI_MHI_EVENT_ID_END, GSI_MHI_EVENT_ID_START);
+ 
+ 	return event_bitmap;
+ }
+@@ -2066,6 +2073,8 @@
+ 	if (gsi->version < IPA_VERSION_6_0 && count > 28)
+ 		count = 28;
+ 	if (count > GSI_CHANNEL_COUNT_MAX) {
++		if (gsi->version == IPA_VERSION_6_0)
++			return -ERANGE;
+ 		dev_warn(dev, "limiting to %u channels; hardware supports %u\n",
+ 			 GSI_CHANNEL_COUNT_MAX, count);
+ 		count = GSI_CHANNEL_COUNT_MAX;
+@@ -2086,6 +2095,8 @@
+ 	if (gsi->version < IPA_VERSION_6_0 && count > 28)
+ 		count = 28;
+ 	if (count > GSI_EVT_RING_COUNT_MAX) {
++		if (gsi->version == IPA_VERSION_6_0)
++			return -ERANGE;
+ 		dev_warn(dev,
+ 			 "limiting to %u event rings; hardware supports %u\n",
+ 			 GSI_EVT_RING_COUNT_MAX, count);
+@@ -2096,6 +2107,29 @@
+ 	return 0;
+ }
+ 
++/* Never send a command or unmask interrupts during XBL preflight. */
++int gsi_xbl_check(struct gsi *gsi)
++{
++	const struct reg *reg = gsi_reg(gsi, GSI_STATUS);
++	u32 i, val = ioread32(gsi->virt + reg_offset(reg));
++	int ret;
++
++	if (val == U32_MAX || !(val & reg_bit(reg, ENABLED)))
++		return -EIO;
++	ret = gsi_ring_setup(gsi);
++	if (ret)
++		return ret;
++	for (i = 0; i < GSI_CHANNEL_COUNT_MAX; i++) {
++		struct gsi_channel *chan = &gsi->channel[i];
++
++		if (!gsi_channel_initialized(chan))
++			continue;
++		if (i >= gsi->channel_count || chan->evt_ring_id >= gsi->evt_ring_count)
++			return -ERANGE;
++	}
++	return 0;
++}
++
+ /* Setup function for GSI.  GSI firmware must be loaded and initialized */
+ int gsi_setup(struct gsi *gsi)
+ {
+@@ -2103,7 +2137,7 @@
+ 	u32 val;
+ 	int ret;
+ 
+-	/* Here is where we first touch the GSI hardware */
++	/* Recheck readiness immediately before interrupt setup. */
+ 	reg = gsi_reg(gsi, GSI_STATUS);
+ 	val = ioread32(gsi->virt + reg_offset(reg));
+ 	if (!(val & reg_bit(reg, ENABLED))) {
+@@ -2338,8 +2372,7 @@
+ 	/* IPA v4.2 requires the AP to allocate channels for the modem */
+ 	modem_alloc = gsi->version == IPA_VERSION_4_2;
+ 
+-	gsi->event_bitmap = gsi_event_bitmap_init(gsi->version == IPA_VERSION_6_0 ?
+-					  GSI_EVT_RING_COUNT_MAX : 28);
++	gsi->event_bitmap = gsi_event_bitmap_init(gsi->version);
+ 	gsi->ieob_enabled_bitmap = 0;
+ 
+ 	/* The endpoint data array is indexed by endpoint name */
+diff --git a/drivers/net/ipa/ipa_qmi.c b/drivers/net/ipa/ipa_qmi.c
+--- a/drivers/net/ipa/ipa_qmi.c
++++ b/drivers/net/ipa/ipa_qmi.c
+@@ -74,6 +74,11 @@
+ #define IPA_MODEM_SERVICE_INS_ID	2
+ #define IPA_MODEM_SVC_VERS		1
+ 
++/* SDX75 Q6 FNR uses 52 counters starting at index 128. */
++#define IPA_V6_FNR_FIRST 128
++#define IPA_V6_FNR_COUNT 52
++#define IPA_V6_FNR_BYTES (IPA_V6_FNR_COUNT * 16)
++
+ #define QMI_INIT_DRIVER_TIMEOUT		60000	/* A minute in milliseconds */
+ 
+ /* Send an INIT_COMPLETE indication message to the modem */
+@@ -235,14 +240,14 @@
+ 		.type		= QMI_REQUEST,
+ 		.msg_id		= IPA_QMI_INDICATION_REGISTER,
+ 		.ei		= ipa_indication_register_req_ei,
+-		.decoded_size	= IPA_QMI_INDICATION_REGISTER_REQ_SZ,
++		.decoded_size	= sizeof(struct ipa_indication_register_req),
+ 		.fn		= ipa_server_indication_register,
+ 	},
+ 	{
+ 		.type		= QMI_REQUEST,
+ 		.msg_id		= IPA_QMI_DRIVER_INIT_COMPLETE,
+ 		.ei		= ipa_driver_init_complete_req_ei,
+-		.decoded_size	= IPA_QMI_DRIVER_INIT_COMPLETE_REQ_SZ,
++		.decoded_size	= sizeof(struct ipa_driver_init_complete_req),
+ 		.fn		= ipa_server_driver_init_complete,
+ 	},
+ 	{ },
+@@ -261,8 +266,10 @@
+ 	if (ipa->version == IPA_VERSION_6_0) {
+ 		if (rsp->rsp.result != QMI_RESULT_SUCCESS_V01) {
+ 			txn->result = -EREMOTEIO;
+-		} else if (rsp->filter_start_id_valid) {
+-			ipa->v6_filter_start = rsp->filter_start_id;
++		} else {
++			/* Board initial ID is 0x300; missing reply TLV defaults to 512. */
++			ipa->v6_filter_start = rsp->filter_start_id_valid ?
++				rsp->filter_start_id : 512;
+ 			ipa->v6_filter_valid = true;
+ 		}
+ 	}
+@@ -293,14 +300,14 @@
+ 	req.skip_uc_load = ipa->uc_loaded ? 1 : 0;
+ 	if (ipa->version == IPA_VERSION_6_0) {
+ 		mem = ipa_mem_find(ipa, IPA_MEM_STATS_FILTER_ROUTE);
+-		if (!mem || mem->size < 64 * 16 || !ipa->smem_item_addr)
++		if (!mem || mem->size < IPA_V6_FNR_BYTES || !ipa->smem_item_addr)
+ 			return -EINVAL;
+ 		req.skip_uc_load_valid = ipa->uc_loaded;
+ 		req.filter_stats_valid = 1;
+ 		req.filter_stats.start = mem->offset;
+-		req.filter_stats.size = 64 * 16;
+-		req.filter_stats.first = 1;
+-		req.filter_stats.last = 64;
++		req.filter_stats.size = IPA_V6_FNR_BYTES;
++		req.filter_stats.first = IPA_V6_FNR_FIRST;
++		req.filter_stats.last = IPA_V6_FNR_FIRST + IPA_V6_FNR_COUNT - 1;
+ 		req.smem_valid = 1;
+ 		req.smem.size = 0xb000;
+ 		req.per_stats_valid = 1;
+@@ -399,12 +406,22 @@
+ 			req.hw_stats_quota_base_addr =
+ 				ipa->mem_offset + mem->offset;
+ 			req.hw_stats_quota_size_valid = 1;
+-			req.hw_stats_quota_size = ipa->mem_offset + mem->size;
++			req.hw_stats_quota_size = mem->size;
++			if (ipa->version != IPA_VERSION_6_0)
++				req.hw_stats_quota_size += ipa->mem_offset;
+ 		}
+ 
+ 		/* If the DROP stats region is defined, include it */
+ 		mem = ipa_mem_find(ipa, IPA_MEM_STATS_DROP);
+-		if (mem && mem->size) {
++		if (ipa->version == IPA_VERSION_6_0) {
++			/* The v6 SDK leaves both Q6 drop fields zero. Do not
++			 * advertise the separate AP drop table to the modem.
++			 */
++			req.hw_stats_drop_base_addr_valid = 1;
++			req.hw_stats_drop_base_addr = ipa->mem_offset;
++			req.hw_stats_drop_size_valid = 1;
++			req.hw_stats_drop_size = 0;
++		} else if (mem && mem->size) {
+ 			req.hw_stats_drop_base_addr_valid = 1;
+ 			req.hw_stats_drop_base_addr =
+ 				ipa->mem_offset + mem->offset;
+diff --git a/drivers/net/ipa/ipa_qmi_msg.c b/drivers/net/ipa/ipa_qmi_msg.c
+--- a/drivers/net/ipa/ipa_qmi_msg.c
++++ b/drivers/net/ipa/ipa_qmi_msg.c
+@@ -110,6 +110,26 @@
+ 		.tlv_type	= 0x14,
+ 		.offset		= offsetof(struct ipa_indication_register_req,
+ 					   bw_change_ind),
++	},
++	{
++		.data_type	= QMI_OPT_FLAG,
++		.elem_len	= 1,
++		.elem_size	=
++			sizeof_field(struct ipa_indication_register_req,
++				     rmnet_eth_mac_info_valid),
++		.tlv_type	= 0x15,
++		.offset		= offsetof(struct ipa_indication_register_req,
++					   rmnet_eth_mac_info_valid),
++	},
++	{
++		.data_type	= QMI_UNSIGNED_1_BYTE,
++		.elem_len	= 1,
++		.elem_size	=
++			sizeof_field(struct ipa_indication_register_req,
++				     rmnet_eth_mac_info),
++		.tlv_type	= 0x15,
++		.offset		= offsetof(struct ipa_indication_register_req,
++					   rmnet_eth_mac_info),
+ 	},
+ 	{
+ 		.data_type	= QMI_EOTI,
+diff --git a/drivers/net/ipa/ipa_qmi_msg.h b/drivers/net/ipa/ipa_qmi_msg.h
+--- a/drivers/net/ipa/ipa_qmi_msg.h
++++ b/drivers/net/ipa/ipa_qmi_msg.h
+@@ -25,7 +25,7 @@
+  * information for each field.  The qmi_send_*() interfaces require
+  * the message size to be provided.
+  */
+-#define IPA_QMI_INDICATION_REGISTER_REQ_SZ	20	/* -> server handle */
++#define IPA_QMI_INDICATION_REGISTER_REQ_SZ	24	/* -> server handle */
+ #define IPA_QMI_INDICATION_REGISTER_RSP_SZ	7	/* <- server handle */
+ #define IPA_QMI_INIT_DRIVER_REQ_SZ		202	/* client handle -> */
+ #define IPA_QMI_INIT_DRIVER_RSP_SZ		30	/* client handle <- */
+@@ -34,7 +34,7 @@
+ #define IPA_QMI_DRIVER_INIT_COMPLETE_RSP_SZ	7	/* <- server handle */
+ 
+ /* Maximum size of messages we expect the AP to receive (max of above) */
+-#define IPA_QMI_SERVER_MAX_RCV_SZ		8
++#define IPA_QMI_SERVER_MAX_RCV_SZ		IPA_QMI_INDICATION_REGISTER_REQ_SZ
+ #define IPA_QMI_CLIENT_MAX_RCV_SZ		30
+ 
+ /* Request message for the IPA_QMI_INDICATION_REGISTER request */
+@@ -49,6 +49,8 @@
+ 	u8 endpoint_desc_ind;
+ 	u8 bw_change_ind_valid;
+ 	u8 bw_change_ind;
++	u8 rmnet_eth_mac_info_valid;
++	u8 rmnet_eth_mac_info;
+ };
+ 
+ /* The response to a IPA_QMI_INDICATION_REGISTER request consists only of
+@@ -77,7 +79,7 @@
+ 	struct qmi_response_type_v01 status;
+ };
+ 
+-/* The AP tells the modem its platform type.  We assume Android. */
++/* SDX75 MBB uses LE; legacy profiles retain the Android default. */
+ enum ipa_platform_type {
+ 	IPA_QMI_PLATFORM_TYPE_INVALID		= 0x0,	/* Invalid */
+ 	IPA_QMI_PLATFORM_TYPE_TN		= 0x1,	/* Data card */
+diff --git a/drivers/net/ipa/reg/ipa_reg-v6.0.c b/drivers/net/ipa/reg/ipa_reg-v6.0.c
+--- a/drivers/net/ipa/reg/ipa_reg-v6.0.c
++++ b/drivers/net/ipa/reg/ipa_reg-v6.0.c
+@@ -303,7 +303,7 @@
+ 
+ static const u32 reg_endp_init_mode_fmask[] = {
+ 	[ENDP_MODE]					= GENMASK(2, 0),
+-	[DCPH_ENABLE]					= BIT(3),
++	[BEARER_CTX_ENABLE_V6]					= BIT(3),
+ 	[DEST_PIPE_INDEX]				= GENMASK(11, 4),
+ 	[BYTE_THRESHOLD]				= GENMASK(27, 12),
+ 						/* Bit 28 reserved */
+diff --git a/drivers/net/ipa/data/ipa_data-v6.0.c b/drivers/net/ipa/data/ipa_data-v6.0.c
+--- a/drivers/net/ipa/data/ipa_data-v6.0.c
++++ b/drivers/net/ipa/data/ipa_data-v6.0.c
+@@ -262,13 +262,19 @@
+ /* Interconnect rates are in 1000 byte/second units */
+ static const struct ipa_interconnect_data ipa_interconnect_data[] = {
+ 	{
+-		.name			= "memory",
++		/* SDX75 SVS2: AB/IB per segment, in kB/s. */
++		.name = "ipa_to_llcc",
++		.average_bandwidth = 18000,
++		.peak_bandwidth = 0,
++	},
++	{
++		.name = "llcc_to_ebi1",
+ 		.peak_bandwidth		= 1900000,	/* 1.9 GBps */
+ 		.average_bandwidth	= 600000,	/* 600 MBps */
+ 	},
+ 	/* Average rate is unused for the next interconnect */
+ 	{
+-		.name			= "config",
++		.name			= "appss_to_ipa",
+ 		.peak_bandwidth		= 76800,	/* 76.8 MBps */
+ 		.average_bandwidth	= 0,		/* unused */
+ 	},
