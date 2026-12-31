@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3-dev (unreleased)
+
+Exclude Qualcomm NAND, MTD root-device auto-selection, UBI and UBIFS from the RAM-only kernel. Rebuild matching kernel modules; do not reuse earlier kmod packages. Keep the QPIC patch for later storage experiments.
+
+## 0.2.2-dev (unreleased)
+
+Restore the FM190W-GL factory `removes_carveout_region` flag in `/reserved-memory` for the ABL RAM handoff. No change to fixed ranges or peripheral enablement. Not boot-tested.
+
 ## 0.2.1-dev (unreleased)
 
 Built the first ARM64 gzip initramfs (99 packages) and separate DTB. No hardware boot or binary release.

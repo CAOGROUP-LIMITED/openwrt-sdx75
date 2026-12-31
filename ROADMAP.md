@@ -10,6 +10,14 @@ These are proposed milestones, not supported features or release dates.
 - [ ] 0.6: develop a Rust management service and LuCI integration.
 - [ ] 1.0: document repeatable hardware tests and recovery before a stable release.
 
+## 2027-01-01 — Step 11.20: first QEMU system boot (0.2.3-dev)
+
+- Restored the board RAM handoff flag and excluded Qualcomm NAND, automatic MTD root selection, UBI and UBIFS from the RAM kernel. Verified the 16,306,184-byte Image, separate 33,753-byte DTB and 99-package manifest. All 41 kmod packages target the rebuilt kernel ABI.
+- The unmodified Image ran on QEMU 10.0.13 `virt` (Cortex-A53, GICv3, 512 MiB, no disk or NIC). With representative factory storage arguments, kernel logs showed `/init`, preinit, procd's ubus and init stages, WireGuard loading and module loading completion.
+- QEMU supplied its own DTB. Console setup failed; no interactive login, SDX75 hardware, network or recovery test is claimed. A missing init path caused a VFS panic with UBI arguments or a wait for a missing block device with `rootwait`.
+
+**Resume after step 11.20:** Verify physical console access, supported boot and recovery paths, and firmware memory placement before any device test. No flashable release.
+
 ## 2026-12-28 — Step 10.16 complete; paused before step 11
 
 **Decision:** Keep OpenWrt 25.12.7 / Linux 6.12.122 for FM190W-GL MBB bring-up. [Source checkpoint](https://github.com/CAOGROUP-LIMITED/openwrt-sdx75/commit/fed9a458172906c79c9beea29f44d69040a683db) (`0.2.1-dev`).

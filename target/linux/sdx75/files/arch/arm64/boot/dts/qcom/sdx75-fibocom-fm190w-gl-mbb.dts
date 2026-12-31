@@ -29,6 +29,9 @@
 
 	/* Keep all upstream carveouts, including the hypervisor ranges. */
 	reserved-memory {
+		/* Ask the factory ABL to exclude no-map ranges from the RAM handoff. */
+		removes_carveout_region;
+
 		llcc-tcm@15800000 {
 			reg = <0 0x15800000 0 0x800000>;
 			no-map;

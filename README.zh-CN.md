@@ -2,7 +2,7 @@
 
 [English](README.md) · [源码准备](docs/building.md) · [开发路线](ROADMAP.md)
 
-**v0.2.1-dev 已编译 ARM64 RAM 镜像和独立 DTB，仅发布源码，尚未实机启动或验证。请勿刷写。**
+**v0.2.3-dev 已编译 ARM64 RAM 镜像和独立 DTB，仅发布源码。镜像已在 QEMU virt 中启动至 procd，尚未在 FM190W-GL 实机验证。请勿刷写。**
 
 CAO GROUP LIMITED 的独立移植项目，首个目标是广和通 FM190W-GL MBB 的应用处理器。基线为 OpenWrt 25.12.7 和 Linux 6.12.122。仓库只提供增量 Target、OpenWrt 模块依赖补丁、内核补丁和配置，不替换基带系统。
 
