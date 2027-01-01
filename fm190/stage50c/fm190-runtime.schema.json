@@ -1,0 +1,245 @@
+{
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": "0.10.0-dev"
+    },
+    "mode": {
+      "const": "observe"
+    },
+    "source": {
+      "enum": [
+        "none",
+        "snapshot",
+        "replay"
+      ]
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "auto_dial": {
+      "const": false
+    },
+    "reconnect": {
+      "const": false
+    },
+    "hardware_control": {
+      "const": false
+    },
+    "sim": {
+      "enum": [
+        "unknown",
+        "absent",
+        "present",
+        "error"
+      ]
+    },
+    "sim_ready": {
+      "enum": [
+        "unknown",
+        "yes",
+        "no"
+      ]
+    },
+    "registration": {
+      "enum": [
+        "unknown",
+        "registered",
+        "searching",
+        "denied",
+        "unregistered"
+      ]
+    },
+    "packet_attached": {
+      "enum": [
+        "unknown",
+        "yes",
+        "no"
+      ]
+    },
+    "apn": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9.-]{1,150}$"
+    },
+    "rat": {
+      "enum": [
+        "unknown",
+        "SA",
+        "NSA",
+        "LTE"
+      ]
+    },
+    "band": {
+      "type": "string",
+      "pattern": "^(unknown|[nB][1-9][0-9]{0,2})$"
+    },
+    "cell": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 68719476735
+    },
+    "ipv4": {
+      "type": "object",
+      "properties": {
+        "bearer": {
+          "enum": [
+            "unknown",
+            "connected",
+            "disconnected",
+            "suspended",
+            "authenticating"
+          ]
+        },
+        "address": {
+          "enum": [
+            "unknown",
+            "yes",
+            "no"
+          ]
+        },
+        "default_route": {
+          "enum": [
+            "unknown",
+            "yes",
+            "no"
+          ]
+        },
+        "reachability": {
+          "const": "unknown"
+        },
+        "routing": {
+          "enum": [
+            "unknown",
+            "blocked",
+            "met"
+          ]
+        },
+        "ip_passthrough": {
+          "enum": [
+            "unknown",
+            "blocked",
+            "met"
+          ]
+        }
+      },
+      "required": [
+        "bearer",
+        "address",
+        "default_route",
+        "reachability",
+        "routing",
+        "ip_passthrough"
+      ],
+      "additionalProperties": false
+    },
+    "ipv6": {
+      "type": "object",
+      "properties": {
+        "bearer": {
+          "enum": [
+            "unknown",
+            "connected",
+            "disconnected",
+            "suspended",
+            "authenticating"
+          ]
+        },
+        "address": {
+          "enum": [
+            "unknown",
+            "yes",
+            "no"
+          ]
+        },
+        "default_route": {
+          "enum": [
+            "unknown",
+            "yes",
+            "no"
+          ]
+        },
+        "reachability": {
+          "const": "unknown"
+        },
+        "routing": {
+          "enum": [
+            "unknown",
+            "blocked",
+            "met"
+          ]
+        },
+        "ip_passthrough": {
+          "enum": [
+            "unknown",
+            "blocked",
+            "met"
+          ]
+        }
+      },
+      "required": [
+        "bearer",
+        "address",
+        "default_route",
+        "reachability",
+        "routing",
+        "ip_passthrough"
+      ],
+      "additionalProperties": false
+    },
+    "bridge": {
+      "enum": [
+        "unknown",
+        "blocked",
+        "met"
+      ]
+    },
+    "thermal": {
+      "enum": [
+        "unknown",
+        "normal",
+        "hot",
+        "critical"
+      ]
+    },
+    "heartbeat": {
+      "enum": [
+        "unknown",
+        "healthy",
+        "fault"
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "mode",
+    "source",
+    "timestamp",
+    "sequence",
+    "auto_dial",
+    "reconnect",
+    "hardware_control",
+    "sim",
+    "sim_ready",
+    "registration",
+    "packet_attached",
+    "apn",
+    "rat",
+    "band",
+    "cell",
+    "ipv4",
+    "ipv6",
+    "bridge",
+    "thermal",
+    "heartbeat"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -2,6 +2,8 @@
 
 [English](README.md) · [源码准备](docs/building.md) · [开发路线](ROADMAP.md)
 
+**[0.10.0-dev 组件源码](fm190/)**：新增 Rust 服务、LuCI、应用存储及实验卸载代码。未提供完整固件构建环境。下述旧版板级目标独立保留。
+
 **v0.2.4-dev 已编译 ARM64 RAM 镜像和独立 DTB，仅发布源码。镜像已在 QEMU virt 中启动至 procd，尚未在 FM190W-GL 实机验证。请勿刷写。**
 
 CAO GROUP LIMITED 的独立移植项目，首个目标是广和通 FM190W-GL MBB 的应用处理器。基线为 OpenWrt 25.12.7 和 Linux 6.12.122。仓库只提供增量 Target、OpenWrt 模块依赖补丁、内核补丁和配置，不替换基带系统。

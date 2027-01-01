@@ -1,0 +1,17 @@
+[package]
+name="fm190"
+version="0.10.0-dev"
+edition="2021"
+[[bin]]
+name="fm190"
+path="main.rs"
+[dependencies]
+serde_json="1"
+libc="=0.2.191"
+[profile.release]
+opt-level="s"
+panic="abort"
+lto=true
+strip=true
+[features]
+qrtr_lab=[]

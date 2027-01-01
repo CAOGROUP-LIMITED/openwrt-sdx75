@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [Source setup](docs/building.md) · [Roadmap](ROADMAP.md)
 
+**[0.10.0-dev component sources](fm190/)** — Rust services, LuCI, application storage and experimental offload code. The complete firmware build is not included. The older board target below is separate.
+
 **v0.2.4-dev — experimental source only. ARM64 initramfs and standalone DTB built. The Image reached procd in QEMU virt, not on FM190W-GL hardware. Do not flash.**
 
 This independent CAO GROUP LIMITED project targets the application processor of the **Fibocom FM190W-GL MBB**. It adds an `sdx75/generic` target to OpenWrt 25.12.7 (Linux 6.12.122), rather than shipping a fork of the build system or replacing the modem firmware.

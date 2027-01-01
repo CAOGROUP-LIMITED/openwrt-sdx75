@@ -1,0 +1,16 @@
+[package]
+name="fm190-app"
+version="0.10.0-dev"
+edition="2021"
+publish=false
+[dependencies]
+sha2="=0.10.9"
+libc="=0.2.191"
+[features]
+fault=[]
+[profile.release]
+lto=true
+opt-level="s"
+strip=true
+panic="abort"
+[workspace]
