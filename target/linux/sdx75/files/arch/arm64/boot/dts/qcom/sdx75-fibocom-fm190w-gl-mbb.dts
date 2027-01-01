@@ -22,13 +22,21 @@
 		serial0 = &uart1;
 	};
 
+	/* Preserve the firmware overlay target without duplicating SCM or fixing an IRQ. */
+	firmware {
+		/delete-node/ scm;
+		scm: qcom_scm {
+			compatible = "qcom,scm-sdx75", "qcom,scm";
+		};
+	};
+
 	memory {
 		device_type = "memory";
 		reg = <0 0 0 0>;
 	};
 
 	/* Keep all upstream carveouts, including the hypervisor ranges. */
-	reserved-memory {
+	reserved_memory: reserved-memory {
 		/* Ask the factory ABL to exclude no-map ranges from the RAM handoff. */
 		removes_carveout_region;
 

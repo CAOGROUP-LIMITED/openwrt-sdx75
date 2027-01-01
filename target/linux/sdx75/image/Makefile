@@ -10,6 +10,8 @@ define Device/fibocom_fm190w-gl
   DEVICE_VARIANT := MBB (development only)
   # Build a separate mainline DTB; never append it to the raw Image.
   DEVICE_DTS := qcom/sdx75-fibocom-fm190w-gl-mbb
+  # Export labels for boot-time overlays on this board only.
+  DEVICE_DTC_FLAGS := -@
   KERNEL := kernel-bin
   KERNEL_INITRAMFS := kernel-bin
   KERNEL_INITRAMFS_SUFFIX := -Image

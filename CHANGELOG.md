@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4-dev (unreleased)
+
+Export board DT symbols, label reserved memory and use the firmware SCM path without a fixed IRQ. Both synthetic SCM overlay tests passed; the 30 fixed no-map ranges, RAM Image and package manifest are unchanged. No hardware or firmware overlay test.
+
 ## 0.2.3-dev (unreleased)
 
 Exclude Qualcomm NAND, MTD root-device auto-selection, UBI and UBIFS from the RAM-only kernel. Rebuild matching kernel modules; do not reuse earlier kmod packages. Keep the QPIC patch for later storage experiments.
